@@ -10,11 +10,11 @@ import java.io.IOException;
  * GET /models
  *
  * Проект 1 вызывает этот эндпоинт из verifyApiKey() при сохранении API Key.
- * Ключ не проверяем — прокси работает без аутентификации, любой ключ валиден.
+ * Ключ проверяется по AppConfig.current().apiKeys — если список пуст,
+ * принимается любой непустой ключ (см. Auth).
  *
- * Имя модели берём из Ollama upstream: Main.resolveModelName() сначала
- * смотрит -Dollama.model=, потом GET /api/tags (первая модель), потом
- * DEFAULT_MODEL.
+ * Имя модели берём из AppConfig.model (выбрана при старте: явная из
+ * config.json / флаг -Dollama.model / DEFAULT_MODEL / первая из /api/tags).
  */
 public final class AnthropicModelsHandler {
 
@@ -22,8 +22,7 @@ public final class AnthropicModelsHandler {
 
     public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
-        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
-            Http.emptyOk(ex);
+        if (!Http.gate(ex)) {
             return;
         }
         if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -32,7 +31,7 @@ public final class AnthropicModelsHandler {
         }
 
         JSONObject model = new JSONObject();
-        model.put("id", Main.resolveModelName());
+        model.put("id", AppConfig.current().model);
         model.put("object", "model");
         model.put("created", 0L);
         model.put("owned_by", "miacomsoft-proxy");

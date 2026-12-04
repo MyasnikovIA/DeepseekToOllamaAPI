@@ -16,22 +16,8 @@ import java.util.Map;
  * POST   /anthropic/v1/files          — загрузка файла (multipart/form-data)
  * DELETE /anthropic/v1/files/{id}     — удаление из in-memory реестра
  *
- * Проект 1 (src/services/api/client.ts → uploadFile) отправляет multipart
- * с полями purpose (опционально) и file (обязательно). Заголовки
- * x-api-key и anthropic-beta не проверяем.
- *
- * Ответ POST — JSON в формате Anthropic Files API:
- *   {
- *     "id":         "file-<uuid>",
- *     "type":       "file",
- *     "size_bytes": 12345,
- *     "created_at": "2026-12-04T12:00:00Z",
- *     "filename":   "document.pdf",
- *     "mime_type":  "application/pdf"
- *   }
- *
- * Размер ограничен -Dfile.maxBytes (по умолчанию 20 МиБ). При превышении
- * отдаём 413 — проект 1 (classifyStatus) превратит это в 'tooLarge'.
+ * Ключ проверяется через Http.gate() (см. Auth).
+ * Лимит размера — -Dfile.maxBytes (по умолчанию 20 МиБ).
  */
 public final class AnthropicFilesHandler {
 
@@ -44,8 +30,7 @@ public final class AnthropicFilesHandler {
 
     public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
-        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
-            Http.emptyOk(ex);
+        if (!Http.gate(ex)) {
             return;
         }
 
@@ -148,7 +133,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  multipart parsing (бинарно-безопасный)
+    //  multipart parsing (без изменений)
     // ============================================================
 
     private static final class MultipartPart {
@@ -260,7 +245,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  helpers
+    //  helpers (без изменений)
     // ============================================================
 
     private static String extractFileId(String path) {

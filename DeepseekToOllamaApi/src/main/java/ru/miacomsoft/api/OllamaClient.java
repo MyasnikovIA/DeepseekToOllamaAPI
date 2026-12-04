@@ -14,15 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 /**
- * HTTP-клиент к Ollama upstream.
+ * HTTP-клиент к Ollama upstream. Базовый URL берётся из AppConfig.current().ollamaUrl
+ * при каждом запросе — позволяет поменять адрес через config.json.
  *
- *   GET  /api/tags         — список моделей (синхронный, возвращает JSONObject)
- *   POST /api/chat         — стриминг NDJSON, каждая строка в onLine()
- *
- * Стриминг реализован через HttpResponse.BodyHandlers.ofInputStream():
- * тело ответа читается построчно, и каждая непустая строка сразу отдаётся
- * в коллбэк. Это позволяет AnthropicMessagesHandler переводить каждую
- * строку Ollama в SSE-фрейм Anthropic без буферизации всего ответа.
+ *   GET  /api/tags  — список моделей
+ *   POST /api/chat  — NDJSON-стрим, каждая строка в onLine()
  */
 final class OllamaClient {
 
@@ -32,18 +28,15 @@ final class OllamaClient {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    /** Синхронный вызов; блокирует до конца ответа или таймаута. */
     private static final Duration TAGS_TIMEOUT = Duration.ofSeconds(10);
-
-    /**
-     * Стриминговый вызов; должен жить до конца ответа. Таймаут — на всё тело,
-     * поэтому для длинных генераций он большой (по умолчанию 10 минут).
-     * Переопределяется через -Dollama.readTimeoutSec=N.
-     */
     private static final Duration CHAT_TIMEOUT = Duration.ofSeconds(
             Integer.getInteger("ollama.readTimeoutSec", 600));
 
     private OllamaClient() {}
+
+    private static String base() {
+        return AppConfig.current().ollamaUrl;
+    }
 
     // ============================================================
     //  GET /api/tags
@@ -51,7 +44,7 @@ final class OllamaClient {
 
     static JSONObject tags() throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(Main.OLLAMA_BASE_URL + "/api/tags"))
+                .uri(URI.create(base() + "/api/tags"))
                 .timeout(TAGS_TIMEOUT)
                 .GET()
                 .build();
@@ -70,28 +63,16 @@ final class OllamaClient {
     //  POST /api/chat — стриминг
     // ============================================================
 
-    /**
-     * Коллбэки стрима. Все методы вызываются из потока чтения; после
-     * onEnd() или onError() больше вызовов не будет.
-     */
     interface StreamHandler {
-        /** Одна непустая строка NDJSON из ответа Ollama. */
         void onLine(String line);
-        /** Поток завершён без ошибок. */
         void onEnd();
-        /** Ошибка (сеть, HTTP 4xx/5xx, parse). */
         void onError(Throwable t);
     }
 
-    /**
-     * Отправляет {@code requestBody} на /api/chat и читает ответ построчно.
-     * Блокирует вызывающий поток до конца генерации — поэтому вызывать
-     * из отдельного потока (в нашем случае — из пула HttpServer).
-     */
     static void chatStream(JSONObject requestBody, StreamHandler handler) {
         try {
             HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(Main.OLLAMA_BASE_URL + "/api/chat"))
+                    .uri(URI.create(base() + "/api/chat"))
                     .timeout(CHAT_TIMEOUT)
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/x-ndjson")

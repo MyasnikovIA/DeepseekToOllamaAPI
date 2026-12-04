@@ -11,13 +11,32 @@ import java.nio.charset.StandardCharsets;
 
 final class Http {
 
-    private Http() {}
+    private Http() {
+    }
 
     static void setCors(HttpExchange ex) {
         ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
         ex.getResponseHeaders().set("Access-Control-Allow-Headers",
                 "Content-Type, Authorization, x-api-key, anthropic-beta, Accept");
+    }
+
+    /**
+     * Единая точка входа для всех обработчиков:
+     *   - OPTIONS → 204 (CORS preflight) и false;
+     *   - невалидный / отсутствующий ключ → 401 и false;
+     *   - иначе → true, обработчик продолжает работу.
+     */
+    static boolean gate(HttpExchange ex) throws IOException {
+        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
+            emptyOk(ex);
+            return false;
+        }
+        if (Auth.check(ex, AppConfig.current().apiKeys)) {
+            return true;
+        }
+        writeError(ex, 401, "unauthorized: missing or invalid API key");
+        return false;
     }
 
     static void emptyOk(HttpExchange ex) throws IOException {
@@ -29,7 +48,9 @@ final class Http {
         byte[] b = obj.toString().getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         ex.sendResponseHeaders(status, b.length);
-        try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(b);
+        }
         ex.close();
     }
 

@@ -15,43 +15,34 @@ import java.util.UUID;
  * POST /anthropic/v1/messages
  *
  * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
+ * Ключ проверяется через Http.gate() (см. Auth). Модель берётся из
+ * AppConfig.current().model.
  *
  * Входящий запрос (Anthropic):
  *   {
- *     "model": "...",                       // игнорируется, модель берём из Main.resolveModelName()
+ *     "model": "...",                       // игнорируется
  *     "system": "...",                      // → messages[0] role=system
- *     "messages": [
- *       {"role":"user",     "content":"..." | [блоки]},
- *       {"role":"assistant","content":"..." | [блоки]},
- *       ...
- *     ],
- *     "stream": true                        // по умолчанию всегда true
+ *     "messages": [ ... ],
+ *     "stream": true
  *   }
  *
  * Исходящий запрос (Ollama /api/chat):
  *   {
- *     "model": "<resolveModelName()>",
- *     "messages": [
- *       {"role":"system",   "content":"<system + [earlier history omitted...]>"},
- *       {"role":"user",     "content":"<текст>", "images":["<base64>", ...]},   // images только в текущем
- *       {"role":"assistant","content":"<текст>"},
- *       ...
- *     ],
+ *     "model": "<AppConfig.model>",
+ *     "messages": [ ... ],
  *     "stream": true
  *   }
  *
- * Ответ клиенту — SSE Anthropic:
- *   message_start → content_block_start(text) → N×content_block_delta(text_delta)
- *   → content_block_stop → message_delta(end_turn) → message_stop
+ * Ответ — SSE Anthropic:
+ *   message_start → content_block_start → N×content_block_delta
+ *   → content_block_stop → message_delta → message_stop
  *
  * Ошибки (сеть, HTTP 4xx/5xx Ollama, parse) → SSE-фрейм {"error":{"message":"..."}}.
- * Проект 1 (client.ts → isErrorBody) распознаёт его как ApiError('stream', ...).
  *
  * СКОЛЬЗЯЩЕЕ ОКНО:
  *   История обрезается по бюджету MAX_PROMPT_CHARS (~6000 символов).
  *   Всегда оставляем минимум MIN_KEEP_MESSAGES (4) последних сообщений.
- *   Отброшенное начало заменяется одной строкой в system prompt:
- *   "[earlier history omitted, N messages]".
+ *   Отброшенное начало заменяется строкой в system prompt.
  *
  * ФАЙЛЫ:
  *   Прикладываются только из ТЕКУЩЕГО (последнего) user-сообщения,
@@ -71,8 +62,7 @@ public final class AnthropicMessagesHandler {
 
     public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
-        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
-            Http.emptyOk(ex);
+        if (!Http.gate(ex)) {
             return;
         }
         if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -111,10 +101,12 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
+        String modelName = AppConfig.current().model;
+
         System.out.println("[MSG] in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
-                + ", model=" + Main.resolveModelName());
+                + ", model=" + modelName);
 
         // ---------- 3) открыть SSE ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
@@ -127,7 +119,6 @@ public final class AnthropicMessagesHandler {
         SseWriter sse = new SseWriter(os);
 
         String messageId = "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
-        String modelName = Main.resolveModelName();
 
         try {
             // message_start
@@ -159,7 +150,6 @@ public final class AnthropicMessagesHandler {
                     try {
                         JSONObject chunk = new JSONObject(line);
 
-                        // ошибка внутри стрима (некоторые версии Ollama так делают)
                         if (chunk.has("error")) {
                             String msg = chunk.optString("error", "unknown error");
                             fail(sse, msg);
@@ -185,9 +175,6 @@ public final class AnthropicMessagesHandler {
 
                 @Override
                 public void onEnd() {
-                    // Ollama всегда присылает строку с "done": true.
-                    // Если по какой-то причине onEnd сработал без неё —
-                    // закрываем стрим сами (idempotent).
                     finish(sse, "stop");
                 }
 
@@ -238,7 +225,7 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Разбор Anthropic → Ollama
+    //  Разбор Anthropic → Ollama (без изменений по существу)
     // ============================================================
 
     private static final class ParsedInput {
@@ -260,7 +247,6 @@ public final class AnthropicMessagesHandler {
         String systemText = req.optString("system", "").trim();
         String latestReminder = req.optString("latest_reminder", "").trim();
 
-        // ---------- 1) собрать user/assistant, выкинуть latest_reminder ----------
         List<JSONObject> history = new ArrayList<>();
         for (int i = 0; i < messages.length(); i++) {
             JSONObject m = messages.optJSONObject(i);
@@ -278,7 +264,6 @@ public final class AnthropicMessagesHandler {
 
         out.historyCount = history.size();
 
-        // ---------- 2) последнее user-сообщение ----------
         int lastUserIdx = -1;
         for (int i = history.size() - 1; i >= 0; i--) {
             if ("user".equals(history.get(i).optString("role", ""))) {
@@ -288,11 +273,9 @@ public final class AnthropicMessagesHandler {
         }
         if (lastUserIdx < 0) throw new InvalidRequest("no user message in 'messages'");
 
-        // ---------- 3) скользящее окно ----------
         int startIdx = computeWindowStart(history);
         out.omittedCount = startIdx;
 
-        // ---------- 4) system (с маркером «обрезано») ----------
         StringBuilder systemFull = new StringBuilder();
         if (!systemText.isEmpty()) systemFull.append(systemText);
         if (startIdx > 0) {
@@ -313,7 +296,6 @@ public final class AnthropicMessagesHandler {
                     .put("content", systemFull.toString()));
         }
 
-        // ---------- 5) messages[] для Ollama ----------
         for (int i = startIdx; i < history.size(); i++) {
             JSONObject m = history.get(i);
             String role = m.optString("role", "");
@@ -367,11 +349,6 @@ public final class AnthropicMessagesHandler {
         return out;
     }
 
-    /**
-     * Индекс, с которого начинать включать history. Идём с конца, копим
-     * «стоимость» в символах, пока не упрёмся в MAX_PROMPT_CHARS.
-     * Всегда оставляем минимум MIN_KEEP_MESSAGES.
-     */
     private static int computeWindowStart(List<JSONObject> history) {
         if (history.isEmpty()) return 0;
 
@@ -394,12 +371,8 @@ public final class AnthropicMessagesHandler {
         String text = "user".equals(role) ? extractUserText(m) : extractAssistantText(m);
         int limit = "user".equals(role) ? MAX_USER_CHARS : MAX_ASSISTANT_CHARS;
         if (text.length() > limit) text = text.substring(0, limit);
-        return text.length() + 10; // "role: " + "\n"
+        return text.length() + 10;
     }
-
-    // ============================================================
-    //  Извлечение текста / файлов
-    // ============================================================
 
     private static String extractUserText(JSONObject userMsg) {
         Object content = userMsg.opt("content");
@@ -472,12 +445,6 @@ public final class AnthropicMessagesHandler {
         return names;
     }
 
-    /**
-     * Собирает images[] (base64) из текущего user-сообщения. Только image-блоки:
-     * Ollama не умеет document (PDF/DOCX) — для них base64 в images[] не
-     * передаётся. Документы загружаются и хранятся в FileRegistry, но в
-     * запрос к Ollama не попадают. Это ограничение Ollama, не прокси.
-     */
     private static JSONArray collectImages(JSONObject userMsg) throws InvalidRequest {
         JSONArray images = new JSONArray();
         Object content = userMsg.opt("content");
@@ -502,7 +469,7 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  SSE-писатель
+    //  SSE-писатель (без изменений)
     // ============================================================
 
     private static final class SseWriter {

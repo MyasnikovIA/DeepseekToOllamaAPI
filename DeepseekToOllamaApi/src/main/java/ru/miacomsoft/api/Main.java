@@ -13,50 +13,46 @@ import java.util.concurrent.Executors;
 /**
  * Точка входа прокси.
  *
- *   Порт прослушивания: 8082
- *   Ollama upstream:    http://192.168.15.126:11434
+ * Конфигурация (порт, ollama_url, model, api_keys) загружается из
+ * config.json (см. AppConfig). Путь можно задать:
+ *   -Dconfig=<path>  или первым аргументом командной строки.
+ * Если файла нет — встроенные значения (порт 8082, локальная Ollama и т.д.).
  *
- * При старте печатает в консоль список моделей, установленных на Ollama
- * (GET /api/tags). Модель для запросов /api/chat определяется так:
- *
- *   1) -Dollama.model=<name> — если такая модель есть в /api/tags;
- *   2) DEFAULT_MODEL         — если такая модель есть в /api/tags;
- *   3) первая модель из /api/tags;
- *   4) DEFAULT_MODEL как есть (только если /api/tags недоступен).
- *
- * Если явно указанная модель (-Dollama.model или DEFAULT_MODEL)
- * не найдена в списке — берётся первая доступная из /api/tags.
+ * При старте печатает список моделей Ollama и выбранную модель:
+ *   1) config.json → model, если такая есть в /api/tags;
+ *   2) -Dollama.model=<name>, если такая есть в /api/tags;
+ *   3) DEFAULT_MODEL, если есть;
+ *   4) первая модель из /api/tags;
+ *   5) config.json → model (или DEFAULT_MODEL), если /api/tags недоступен.
  */
 public class Main {
-
-    public static final int    PORT            = 8082;
-    public static final String OLLAMA_BASE_URL = "http://192.168.15.126:11434";
-
-    /**
-     * Модель по умолчанию. Поменяйте на ту, что реально установлена
-     * на Ollama (см. список в консоли при старте). Если её не окажется
-     * в /api/tags — прокси возьмёт первую доступную.
-     */
-    public static final String DEFAULT_MODEL   = "deepseek-r1:8b";
 
     private static volatile String cachedModel = null;
 
     public static void main(String[] args) throws Exception {
+        // ---------- 0) конфиг ----------
+        AppConfig.set(AppConfig.load(args));
+        AppConfig cfg = AppConfig.current();
+
         System.out.println("[Main] DeepSeek (Anthropic API) → Ollama proxy");
-        System.out.println("[Main] listen:  http://127.0.0.1:" + PORT);
-        System.out.println("[Main] ollama:  " + OLLAMA_BASE_URL);
+        System.out.println("[Main] config: " + cfg);
+        System.out.println("[Main] listen:  http://127.0.0.1:" + cfg.port);
+        System.out.println("[Main] ollama:  " + cfg.ollamaUrl);
+        System.out.println("[Main] api_keys: " + (cfg.apiKeys.isEmpty()
+                ? "<empty → any non-empty key accepted>"
+                : cfg.apiKeys.size() + " key(s)"));
         System.out.println();
 
-        // ---------- 1) напечатать список моделей Ollama ----------
-        List<String> installed = listInstalledModels();
+        // ---------- 1) напечатать список моделей ----------
+        List<String> installed = listInstalledModels(cfg.ollamaUrl);
 
         // ---------- 2) выбрать модель ----------
-        cachedModel = chooseModel(installed);
+        cachedModel = chooseModel(installed, cfg.model);
         System.out.println("[Main] selected model: " + cachedModel);
         System.out.println();
 
         // ---------- 3) старт сервера ----------
-        HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
+        HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
         AnthropicRouter.register(server);
         server.start();
@@ -66,55 +62,50 @@ public class Main {
 
     /**
      * Выбор модели:
-     *   1) -Dollama.model=, если он есть в /api/tags;
-     *   2) DEFAULT_MODEL, если он есть в /api/tags;
+     *   1) config.model  (или -Dollama.model=), если есть в /api/tags;
+     *   2) DEFAULT_MODEL, если есть в /api/tags;
      *   3) первая из /api/tags;
-     *   4) DEFAULT_MODEL (только если /api/tags недоступен/пуст).
-     *
-     * Если явно заданная модель (флаг или DEFAULT_MODEL) не найдена —
-     * печатаем предупреждение и берём первую доступную.
+     *   4) config.model (или DEFAULT_MODEL), если /api/tags недоступен.
      */
-    private static String chooseModel(List<String> installed) {
+    private static String chooseModel(List<String> installed, String preferred) {
         String explicit = System.getProperty("ollama.model");
-        boolean hasExplicit = explicit != null && !explicit.isBlank();
-        String explicitName = hasExplicit ? explicit.trim() : null;
+        boolean hasExplicitFlag = explicit != null && !explicit.isBlank();
+        String preferredName = hasExplicitFlag
+                ? explicit.trim()
+                : (preferred == null || preferred.isBlank()
+                ? AppConfig.DEFAULT_MODEL
+                : preferred.trim());
 
-        // /api/tags недоступен — проверить нечем, отдаём как есть.
         if (installed.isEmpty()) {
-            String fallback = hasExplicit ? explicitName : DEFAULT_MODEL;
             System.out.println("[Main] /api/tags пуст или недоступен — "
-                    + "используем \"" + fallback + "\" без проверки");
-            return fallback;
+                    + "используем \"" + preferredName + "\" без проверки");
+            return preferredName;
         }
 
-        // 1) явный флаг
-        if (hasExplicit) {
-            if (installed.contains(explicitName)) {
-                return explicitName;
-            }
-            String first = installed.get(0);
-            System.out.println("[Main] WARNING: -Dollama.model=\"" + explicitName
-                    + "\" не найден в /api/tags. Доступные: " + installed);
-            System.out.println("[Main]          берём первую доступную: \"" + first + "\"");
-            return first;
+        if (installed.contains(preferredName)) {
+            return preferredName;
         }
 
-        // 2) DEFAULT_MODEL
-        if (installed.contains(DEFAULT_MODEL)) {
-            return DEFAULT_MODEL;
+        if (installed.contains(AppConfig.DEFAULT_MODEL)) {
+            System.out.println("[Main] WARNING: модель \"" + preferredName
+                    + "\" не найдена в /api/tags. Доступные: " + installed);
+            System.out.println("[Main]          берём DEFAULT_MODEL=\""
+                    + AppConfig.DEFAULT_MODEL + "\"");
+            return AppConfig.DEFAULT_MODEL;
         }
+
         String first = installed.get(0);
-        System.out.println("[Main] WARNING: DEFAULT_MODEL=\"" + DEFAULT_MODEL
-                + "\" не найден в /api/tags. Доступные: " + installed);
+        System.out.println("[Main] WARNING: ни \"" + preferredName
+                + "\", ни DEFAULT_MODEL не найдены в /api/tags. Доступные: " + installed);
         System.out.println("[Main]          берём первую доступную: \"" + first + "\"");
         return first;
     }
 
     /**
-     * Возвращает имена моделей, установленных на Ollama (поле "name" из /api/tags).
-     * Если /api/tags недоступен — печатает ошибку и возвращает пустой список.
+     * Возвращает имена моделей из /api/tags. При ошибке — печатает и
+     * возвращает пустой список.
      */
-    private static List<String> listInstalledModels() {
+    private static List<String> listInstalledModels(String ollamaUrl) {
         List<String> names = new ArrayList<>();
         try {
             JSONObject tags = OllamaClient.tags();
@@ -122,7 +113,7 @@ public class Main {
             if (models == null || models.length() == 0) {
                 System.out.println("[Main] Ollama: моделей не найдено (пустой /api/tags)");
                 System.out.println("[Main] подсказка: `ollama pull llama3.1` на сервере "
-                        + OLLAMA_BASE_URL);
+                        + ollamaUrl);
                 return names;
             }
 
@@ -167,18 +158,19 @@ public class Main {
             }
         } catch (Exception e) {
             System.out.println("[Main] /api/tags failed: " + e.getMessage());
-            System.out.println("[Main] проверьте, что Ollama запущен: " + OLLAMA_BASE_URL);
+            System.out.println("[Main] проверьте, что Ollama запущен: " + ollamaUrl);
         }
         return names;
     }
 
     /**
      * Имя модели для запросов /api/chat. Возвращает уже выбранную при старте
-     * модель (cachedModel) — никаких повторных запросов в /api/tags.
+     * модель (cachedModel). Оставлено для обратной совместимости — новые
+     * обработчики читают AppConfig.current().model напрямую.
      */
     public static String resolveModelName() {
         if (cachedModel != null) return cachedModel;
-        cachedModel = DEFAULT_MODEL;
+        cachedModel = AppConfig.current().model;
         return cachedModel;
     }
 }
