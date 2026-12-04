@@ -489,6 +489,18 @@
   width: 100%;
 }
 
+.apiOriginValue {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  color: var(--dsw-alias-label-caption);
+  user-select: text;
+}
+
+
 @media not all and (min-width: 768px) {
   .deleteActions > button {
     min-height: 44px;

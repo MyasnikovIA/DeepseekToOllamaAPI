@@ -37,7 +37,7 @@ public class Main {
      * на Ollama (см. список в консоли при старте). Если её не окажется
      * в /api/tags — прокси возьмёт первую доступную.
      */
-    public static final String DEFAULT_MODEL   = "llama3";
+    public static final String DEFAULT_MODEL   = "deepseek-r1:8b";
 
     private static volatile String cachedModel = null;
 
