@@ -8,7 +8,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -45,18 +48,29 @@ import java.util.UUID;
  *   Отброшенное начало заменяется строкой в system prompt.
  *
  * ФАЙЛЫ:
- *   Прикладываются только из ТЕКУЩЕГО (последнего) user-сообщения,
- *   в поле images[] Ollama (base64). Исторические файлы упоминаются
- *   текстом "[attached file: name]".
+ *   - Изображения текущего user-сообщения → base64 в images[] Ollama.
+ *   - Текстовые документы текущего user-сообщения → инлайнятся прямо в
+ *     content сообщения в формате [file: name] ... [/file: name].
+ *     Список расширений задаётся в config.json → inline_extensions
+ *     (см. AppConfig). Пустой список = ничего не инлайнить, "*" =
+ *     инлайнить любой файл как UTF-8.
+ *   - Двоичные документы → только маркер
+ *     "[attached file: name — binary/unsupported, contents not transmitted]".
+ *   - Исторические сообщения: только упоминание имён файлов в тексте,
+ *     содержимое не инлайнится.
  */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
 
-    private static final int MAX_ASSISTANT_CHARS = 4000;
-    private static final int MAX_USER_CHARS      = 8000;
-    private static final int MAX_PROMPT_CHARS    = 6000;
-    private static final int MIN_KEEP_MESSAGES   = 4;
+    private static final int MAX_ASSISTANT_CHARS       = 4000;
+    private static final int MAX_USER_CHARS            = 8000;
+    /** Лимит user-сообщения после инлайна текстовых файлов. */
+    private static final int MAX_USER_CHARS_WITH_FILES = 24000;
+    /** Лимит на один вложенный файл. */
+    private static final int MAX_INLINE_FILE_CHARS     = 15000;
+    private static final int MAX_PROMPT_CHARS          = 6000;
+    private static final int MIN_KEEP_MESSAGES         = 4;
 
     private AnthropicMessagesHandler() {}
 
@@ -106,6 +120,7 @@ public final class AnthropicMessagesHandler {
         System.out.println("[MSG] in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
+                + ", inlineDocs=" + parsed.inlineDocCount
                 + ", model=" + modelName);
 
         // ---------- 3) открыть SSE ----------
@@ -121,7 +136,6 @@ public final class AnthropicMessagesHandler {
         String messageId = "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
 
         try {
-            // message_start
             JSONObject startMsg = new JSONObject();
             startMsg.put("id", messageId);
             startMsg.put("model", modelName);
@@ -130,7 +144,6 @@ public final class AnthropicMessagesHandler {
                     .put("type", "message_start")
                     .put("message", startMsg));
 
-            // content_block_start (text)
             sse.event(new JSONObject()
                     .put("type", "content_block_start")
                     .put("index", 0)
@@ -138,7 +151,6 @@ public final class AnthropicMessagesHandler {
                             .put("type", "text")
                             .put("text", "")));
 
-            // ---------- 4) отправить в Ollama и стримить обратно ----------
             JSONObject ollamaReq = new JSONObject();
             ollamaReq.put("model", modelName);
             ollamaReq.put("messages", parsed.ollamaMessages);
@@ -225,13 +237,15 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Разбор Anthropic → Ollama (без изменений по существу)
+    //  Разбор Anthropic → Ollama
     // ============================================================
 
     private static final class ParsedInput {
         JSONArray ollamaMessages = new JSONArray();
         int historyCount = 0;
         int omittedCount = 0;
+        /** Сколько текстовых документов было инлайнено в текущее сообщение. */
+        int inlineDocCount = 0;
     }
 
     private static final class InvalidRequest extends Exception {
@@ -276,6 +290,7 @@ public final class AnthropicMessagesHandler {
         int startIdx = computeWindowStart(history);
         out.omittedCount = startIdx;
 
+        // ---------- system ----------
         StringBuilder systemFull = new StringBuilder();
         if (!systemText.isEmpty()) systemFull.append(systemText);
         if (startIdx > 0) {
@@ -296,6 +311,7 @@ public final class AnthropicMessagesHandler {
                     .put("content", systemFull.toString()));
         }
 
+        // ---------- messages[] ----------
         for (int i = startIdx; i < history.size(); i++) {
             JSONObject m = history.get(i);
             String role = m.optString("role", "");
@@ -307,6 +323,7 @@ public final class AnthropicMessagesHandler {
                     text = "[no text]";
                 }
 
+                // Исторические вложения — только имена в тексте.
                 List<String> fileNames = extractFileNames(m, isLastUser);
                 if (!fileNames.isEmpty() && !isLastUser) {
                     StringBuilder filesLine = new StringBuilder();
@@ -328,6 +345,25 @@ public final class AnthropicMessagesHandler {
                 um.put("content", text);
 
                 if (isLastUser) {
+                    // Текстовые документы инлайним в content,
+                    // но только если их расширение в inline_extensions.
+                    List<String> docs = collectDocumentsText(m);
+                    if (!docs.isEmpty()) {
+                        out.inlineDocCount = docs.size();
+                        StringBuilder b = new StringBuilder(text);
+                        for (String doc : docs) {
+                            if (b.length() > 0) b.append("\n\n");
+                            b.append(doc);
+                        }
+                        text = b.toString();
+                        if (text.length() > MAX_USER_CHARS_WITH_FILES) {
+                            text = text.substring(0, MAX_USER_CHARS_WITH_FILES)
+                                    + "… [truncated]";
+                        }
+                        um.put("content", text);
+                    }
+
+                    // Изображения — base64 в images[].
                     JSONArray images = collectImages(m);
                     if (images.length() > 0) um.put("images", images);
                 }
@@ -373,6 +409,10 @@ public final class AnthropicMessagesHandler {
         if (text.length() > limit) text = text.substring(0, limit);
         return text.length() + 10;
     }
+
+    // ============================================================
+    //  Извлечение текста / файлов
+    // ============================================================
 
     private static String extractUserText(JSONObject userMsg) {
         Object content = userMsg.opt("content");
@@ -468,8 +508,69 @@ public final class AnthropicMessagesHandler {
         return images;
     }
 
+    /**
+     * Возвращает текстовые блоки для document-вложений текущего сообщения.
+     *
+     * Что инлайнится:
+     *   - расширение файла есть в AppConfig.current().inlineExtensions;
+     *   - либо в этом списке присутствует "*".
+     *
+     * Иначе — только маркер
+     *   "[attached file: name — binary/unsupported, contents not transmitted]".
+     */
+    private static List<String> collectDocumentsText(JSONObject userMsg) throws InvalidRequest {
+        List<String> out = new ArrayList<>();
+        Object content = userMsg.opt("content");
+        if (!(content instanceof JSONArray parts)) return out;
+
+        Set<String> inlineExt = AppConfig.current().inlineExtensions;
+        boolean allowAll = inlineExt != null && inlineExt.contains("*");
+
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject p = parts.optJSONObject(i);
+            if (p == null) continue;
+            if (!"document".equals(p.optString("type", ""))) continue;
+
+            JSONObject src = p.optJSONObject("source");
+            if (src == null || !"file".equals(src.optString("type", ""))) continue;
+            String fileId = src.optString("file_id", "");
+            if (fileId.isEmpty()) continue;
+
+            FileRegistry.FileData f = FileRegistry.get(fileId);
+            if (f == null) throw new InvalidRequest("invalid file_id: " + fileId);
+
+            if (!allowAll && !isInlineExt(f.name, inlineExt)) {
+                out.add("[attached file: " + f.name
+                        + " — binary/unsupported, contents not transmitted]");
+                continue;
+            }
+
+            try {
+                byte[] bytes = Base64.getDecoder().decode(f.dataBase64);
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                if (text.length() > MAX_INLINE_FILE_CHARS) {
+                    text = text.substring(0, MAX_INLINE_FILE_CHARS)
+                            + "\n… [file truncated]";
+                }
+                out.add("[file: " + f.name + "]\n" + text + "\n[/file: " + f.name + "]");
+            } catch (Exception e) {
+                out.add("[file: " + f.name + " — decode failed: " + e.getMessage() + "]");
+            }
+        }
+        return out;
+    }
+
+    /** Проверка по списку из config.json (без точки, в нижнем регистре). */
+    private static boolean isInlineExt(String name, Set<String> inlineExt) {
+        if (name == null || inlineExt == null || inlineExt.isEmpty()) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return false;
+        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return inlineExt.contains(ext);
+    }
+
     // ============================================================
-    //  SSE-писатель (без изменений)
+    //  SSE-писатель
     // ============================================================
 
     private static final class SseWriter {

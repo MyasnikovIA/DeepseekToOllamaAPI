@@ -10,7 +10,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Конфигурация прокси. Загружается один раз при старте из config.json.
@@ -32,21 +35,39 @@ public final class AppConfig {
     public static final String DEFAULT_OLLAMA_URL = "http://192.168.15.126:11434";
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
+    /**
+     * Расширения, которые по умолчанию инлайнятся в content при отправке
+     * документа в Ollama. Пользователь может переопределить это поле
+     * в config.json через "inline_extensions".
+     */
+    public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
+            "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
+            "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
+            "cs", "php", "swift", "scala", "sh", "bash", "zsh",
+            "txt", "md", "markdown", "csv", "tsv", "log",
+            "json", "xml", "yaml", "yml", "ini", "toml", "conf",
+            "html", "htm", "css", "scss", "less", "sql", "properties"
+    );
+
     private static volatile AppConfig current = defaults();
 
     public final int          port;
     public final String       ollamaUrl;
     public final String       model;
     public final List<String> apiKeys;
+    /** Расширения без точки в нижнем регистре; пустое множество = не инлайнить ничего. */
+    public final Set<String>  inlineExtensions;
     /** Путь к загруженному файлу или null, если используются встроенные значения. */
     public final String       sourcePath;
 
     private AppConfig(int port, String ollamaUrl, String model,
-                      List<String> apiKeys, String sourcePath) {
+                      List<String> apiKeys, Set<String> inlineExtensions,
+                      String sourcePath) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
         this.apiKeys = apiKeys;
+        this.inlineExtensions = inlineExtensions;
         this.sourcePath = sourcePath;
     }
 
@@ -59,38 +80,27 @@ public final class AppConfig {
     public static AppConfig defaults() {
         return new AppConfig(
                 DEFAULT_PORT, DEFAULT_OLLAMA_URL, DEFAULT_MODEL,
-                Collections.emptyList(), null);
+                Collections.emptyList(),
+                Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
+                null);
     }
 
     public static AppConfig load(String[] args) {
-        // 1) Явный путь из -Dconfig или первого не-флагового аргумента.
         Path explicit = explicitPath(args);
         if (explicit != null) {
-            // Явно указанный файл должен существовать — иначе ошибка.
             return parseFile(explicit, /* required */ true);
         }
-
-        // 2) Файл рядом с JAR.
         Path jarConfig = jarDir().resolve("config.json");
         if (Files.isRegularFile(jarConfig)) {
             return parseFile(jarConfig, false);
         }
-
-        // 3) Файл в рабочем каталоге.
         Path cwdConfig = Paths.get("config.json");
         if (Files.isRegularFile(cwdConfig)) {
             return parseFile(cwdConfig, false);
         }
-
-        // 4) Файла нет нигде — создаём по умолчанию и сразу применяем.
         return createAndLoadDefault();
     }
 
-    /**
-     * Создаёт config.json со значениями по умолчанию и сразу читает его.
-     * Если создать не удалось (нет прав, read-only FS) — возвращает
-     * встроенные значения и пишет WARN в лог.
-     */
     private static AppConfig createAndLoadDefault() {
         Path target = chooseDefaultPath();
         Path abs = target.toAbsolutePath();
@@ -117,7 +127,6 @@ public final class AppConfig {
         if (args != null && args.length > 0) {
             for (String a : args) {
                 if (a == null || a.isBlank()) continue;
-                // Флаги (-D..., --flag, -v) не являются путём.
                 if (a.startsWith("-")) continue;
                 return Paths.get(a);
             }
@@ -125,12 +134,6 @@ public final class AppConfig {
         return null;
     }
 
-    /**
-     * Куда создавать config.json, если его нет:
-     *   - рядом с JAR;
-     *   - при запуске из IDE (target/classes|build/classes) —
-     *     в рабочем каталоге (корень проекта).
-     */
     private static Path chooseDefaultPath() {
         Path jar = jarDir();
         String name = jar.getFileName() == null ? "" : jar.getFileName().toString();
@@ -141,6 +144,16 @@ public final class AppConfig {
     }
 
     private static String defaultConfigContent() {
+        // Список расширений пишем стабильно — в порядке DEFAULT_INLINE_EXTENSIONS.
+        StringBuilder exts = new StringBuilder();
+        List<String> ordered = new ArrayList<>(DEFAULT_INLINE_EXTENSIONS);
+        Collections.sort(ordered);
+        for (int i = 0; i < ordered.size(); i++) {
+            if (i > 0) exts.append(", ");
+            exts.append('"').append(ordered.get(i)).append('"');
+            if (i > 0 && i % 8 == 0) exts.append("\n    ");
+        }
+
         return "{\n"
                 + "  // Порт прослушивания (1-65535). Некорректное → " + DEFAULT_PORT + ".\n"
                 + "  \"port\": " + DEFAULT_PORT + ",\n"
@@ -154,7 +167,16 @@ public final class AppConfig {
                 + "\n"
                 + "  // Допустимые API-ключи (x-api-key или Authorization: Bearer).\n"
                 + "  // Пустой массив = принимать любой непустой ключ.\n"
-                + "  \"api_keys\": []\n"
+                + "  \"api_keys\": [],\n"
+                + "\n"
+                + "  // Расширения (без точки), содержимое которых инлайнится\n"
+                + "  // в content при отправке document-вложения в Ollama.\n"
+                + "  //   []       — не инлайнить ничего (только имя файла маркером)\n"
+                + "  //   [" + exts + "]\n"
+                + "  //   [\"*\"]    — инлайнить любой файл как UTF-8 (осторожно с бинарём)\n"
+                + "  \"inline_extensions\": [\n"
+                + "    " + exts + "\n"
+                + "  ]\n"
                 + "}\n";
     }
 
@@ -189,10 +211,32 @@ public final class AppConfig {
                 }
             }
 
+            // inline_extensions:
+            //   - поле отсутствует  → значения по умолчанию (обратная совместимость)
+            //   - поле задано (даже пустым массивом) → используем как есть
+            Set<String> inlineExt = new LinkedHashSet<>();
+            if (o.has("inline_extensions")) {
+                JSONArray extArr = o.optJSONArray("inline_extensions");
+                if (extArr != null) {
+                    for (int i = 0; i < extArr.length(); i++) {
+                        String e = extArr.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                        while (e.startsWith(".")) e = e.substring(1);
+                        if (!e.isEmpty()) inlineExt.add(e);
+                    }
+                }
+                System.out.println("[Config] inline_extensions: задано явно, "
+                        + inlineExt.size() + " шт.");
+            } else {
+                inlineExt.addAll(DEFAULT_INLINE_EXTENSIONS);
+                System.out.println("[Config] inline_extensions: не задано — "
+                        + "используются значения по умолчанию (" + inlineExt.size() + " шт.)");
+            }
+
             System.out.println("[Config] loaded: " + path.toAbsolutePath());
             return new AppConfig(
                     port, ollamaUrl, model,
                     Collections.unmodifiableList(apiKeys),
+                    Collections.unmodifiableSet(inlineExt),
                     path.toAbsolutePath().toString());
         } catch (IOException | RuntimeException e) {
             if (required) {
@@ -218,7 +262,6 @@ public final class AppConfig {
         while (i < n) {
             char c = text.charAt(i);
 
-            // JSON-строка: копируем как есть, с учётом \escape
             if (c == '"') {
                 sb.append(c);
                 i++;
@@ -278,6 +321,7 @@ public final class AppConfig {
                 + ", ollamaUrl='" + ollamaUrl + '\''
                 + ", model='" + model + '\''
                 + ", apiKeys=" + apiKeys.size()
+                + ", inlineExtensions=" + inlineExtensions.size()
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';
     }
