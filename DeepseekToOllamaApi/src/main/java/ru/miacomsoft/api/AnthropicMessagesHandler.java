@@ -21,43 +21,32 @@ import java.util.UUID;
  * Ключ проверяется через Http.gate() (см. Auth). Модель берётся из
  * AppConfig.current().model.
  *
- * Входящий запрос (Anthropic):
- *   {
- *     "model": "...",                       // игнорируется
- *     "system": "...",                      // → messages[0] role=system
- *     "messages": [ ... ],
- *     "stream": true
- *   }
- *
- * Исходящий запрос (Ollama /api/chat):
- *   {
- *     "model": "<AppConfig.model>",
- *     "messages": [ ... ],
- *     "stream": true
- *   }
- *
- * Ответ — SSE Anthropic:
- *   message_start → content_block_start → N×content_block_delta
- *   → content_block_stop → message_delta → message_stop
- *
- * Ошибки (сеть, HTTP 4xx/5xx Ollama, parse) → SSE-фрейм {"error":{"message":"..."}}.
- *
- * СКОЛЬЗЯЩЕЕ ОКНО:
- *   История обрезается по бюджету MAX_PROMPT_CHARS (~6000 символов).
- *   Всегда оставляем минимум MIN_KEEP_MESSAGES (4) последних сообщений.
- *   Отброшенное начало заменяется строкой в system prompt.
+ * РАССУЖДЕНИЯ (reasoning):
+ *   - Флаг "think" уходит в Ollama, если одновременно:
+ *       AppConfig.current().think == true   (config.json → "think")
+ *       Anthropic-запрос содержит {"thinking":{"type":"enabled"}}
+ *   - Reasoning-модели (deepseek-r1, qwq, …) кладут рассуждения в
+ *     message.thinking каждого NDJSON-чанка. Прокси превращает их в
+ *     SSE-последовательность Anthropic:
+ *         content_block_start  {type: "thinking"}
+ *         content_block_delta  {type: "thinking_delta"}   ×N
+ *         content_block_stop
+ *     Затем — обычный текстовый блок:
+ *         content_block_start  {type: "text"}
+ *         content_block_delta  {type: "text_delta"}       ×N
+ *         content_block_stop
+ *   - Если модель не reasoning или "think": false — блоков thinking нет,
+ *     только text. Проект 1 корректно обрабатывает оба варианта.
+ *   - Блоки открываются ЛЕНИВО: content_block_start отправляется при
+ *     первом непустом чанке соответствующего типа. Поэтому "waiting dots"
+ *     в UI показываются до первого байта ответа.
  *
  * ФАЙЛЫ:
  *   - Изображения текущего user-сообщения → base64 в images[] Ollama.
- *   - Текстовые документы текущего user-сообщения → инлайнятся прямо в
- *     content сообщения в формате [file: name] ... [/file: name].
- *     Список расширений задаётся в config.json → inline_extensions
- *     (см. AppConfig). Пустой список = ничего не инлайнить, "*" =
- *     инлайнить любой файл как UTF-8.
- *   - Двоичные документы → только маркер
- *     "[attached file: name — binary/unsupported, contents not transmitted]".
- *   - Исторические сообщения: только упоминание имён файлов в тексте,
- *     содержимое не инлайнится.
+ *   - Текстовые документы → инлайнятся в content (см. inline_extensions
+ *     в AppConfig).
+ *   - Двоичные → только маркер "[attached file: …]".
+ *   - Исторические сообщения: только имена файлов, без содержимого.
  */
 public final class AnthropicMessagesHandler {
 
@@ -65,9 +54,7 @@ public final class AnthropicMessagesHandler {
 
     private static final int MAX_ASSISTANT_CHARS       = 4000;
     private static final int MAX_USER_CHARS            = 8000;
-    /** Лимит user-сообщения после инлайна текстовых файлов. */
     private static final int MAX_USER_CHARS_WITH_FILES = 24000;
-    /** Лимит на один вложенный файл. */
     private static final int MAX_INLINE_FILE_CHARS     = 15000;
     private static final int MAX_PROMPT_CHARS          = 6000;
     private static final int MIN_KEEP_MESSAGES         = 4;
@@ -101,6 +88,15 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
+        // ---------- 1a) флаг thinking ----------
+        boolean clientThinking = false;
+        JSONObject thinkingObj = req.optJSONObject("thinking");
+        if (thinkingObj != null
+                && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
+            clientThinking = true;
+        }
+        boolean think = AppConfig.current().think && clientThinking;
+
         // ---------- 2) распарсить ----------
         ParsedInput parsed;
         try {
@@ -121,6 +117,7 @@ public final class AnthropicMessagesHandler {
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
+                + ", think=" + think
                 + ", model=" + modelName);
 
         // ---------- 3) открыть SSE ----------
@@ -136,6 +133,7 @@ public final class AnthropicMessagesHandler {
         String messageId = "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
 
         try {
+            // message_start — единственное обязательное событие до первого блока.
             JSONObject startMsg = new JSONObject();
             startMsg.put("id", messageId);
             startMsg.put("model", modelName);
@@ -144,17 +142,12 @@ public final class AnthropicMessagesHandler {
                     .put("type", "message_start")
                     .put("message", startMsg));
 
-            sse.event(new JSONObject()
-                    .put("type", "content_block_start")
-                    .put("index", 0)
-                    .put("content_block", new JSONObject()
-                            .put("type", "text")
-                            .put("text", "")));
-
+            // ---------- 4) отправить в Ollama и стримить обратно ----------
             JSONObject ollamaReq = new JSONObject();
             ollamaReq.put("model", modelName);
             ollamaReq.put("messages", parsed.ollamaMessages);
             ollamaReq.put("stream", true);
+            ollamaReq.put("think", think);   // Ollama ≥ 0.5.1
 
             OllamaClient.chatStream(ollamaReq, new OllamaClient.StreamHandler() {
                 @Override
@@ -171,9 +164,14 @@ public final class AnthropicMessagesHandler {
                         boolean done = chunk.optBoolean("done", false);
                         JSONObject msg = chunk.optJSONObject("message");
                         if (msg != null) {
+                            // Сначала thinking (reasoning-модели), потом content.
+                            String thinkingText = msg.optString("thinking", "");
+                            if (!thinkingText.isEmpty()) {
+                                sse.thinkingDelta(thinkingText);
+                            }
                             String content = msg.optString("content", "");
                             if (!content.isEmpty()) {
-                                sse.delta(0, content);
+                                sse.textDelta(content);
                             }
                         }
 
@@ -208,9 +206,8 @@ public final class AnthropicMessagesHandler {
         if (sse.closed) return;
         String stopReason = "length".equals(ollamaDoneReason) ? "max_tokens" : "end_turn";
         try {
-            sse.event(new JSONObject()
-                    .put("type", "content_block_stop")
-                    .put("index", 0));
+            // Закрыть текущий блок (thinking или text), если он открыт.
+            sse.closeCurrentBlock();
             sse.event(new JSONObject()
                     .put("type", "message_delta")
                     .put("delta", new JSONObject()
@@ -244,7 +241,6 @@ public final class AnthropicMessagesHandler {
         JSONArray ollamaMessages = new JSONArray();
         int historyCount = 0;
         int omittedCount = 0;
-        /** Сколько текстовых документов было инлайнено в текущее сообщение. */
         int inlineDocCount = 0;
     }
 
@@ -323,7 +319,6 @@ public final class AnthropicMessagesHandler {
                     text = "[no text]";
                 }
 
-                // Исторические вложения — только имена в тексте.
                 List<String> fileNames = extractFileNames(m, isLastUser);
                 if (!fileNames.isEmpty() && !isLastUser) {
                     StringBuilder filesLine = new StringBuilder();
@@ -345,8 +340,6 @@ public final class AnthropicMessagesHandler {
                 um.put("content", text);
 
                 if (isLastUser) {
-                    // Текстовые документы инлайним в content,
-                    // но только если их расширение в inline_extensions.
                     List<String> docs = collectDocumentsText(m);
                     if (!docs.isEmpty()) {
                         out.inlineDocCount = docs.size();
@@ -363,7 +356,6 @@ public final class AnthropicMessagesHandler {
                         um.put("content", text);
                     }
 
-                    // Изображения — base64 в images[].
                     JSONArray images = collectImages(m);
                     if (images.length() > 0) um.put("images", images);
                 }
@@ -371,6 +363,8 @@ public final class AnthropicMessagesHandler {
                 out.ollamaMessages.put(um);
 
             } else { // assistant
+                // Thinking-блоки исторических ответов пропускаем:
+                // extractAssistantText читает только type="text".
                 String text = extractAssistantText(m);
                 if (text.isEmpty()) text = "[no text]";
                 if (text.length() > MAX_ASSISTANT_CHARS) {
@@ -508,16 +502,6 @@ public final class AnthropicMessagesHandler {
         return images;
     }
 
-    /**
-     * Возвращает текстовые блоки для document-вложений текущего сообщения.
-     *
-     * Что инлайнится:
-     *   - расширение файла есть в AppConfig.current().inlineExtensions;
-     *   - либо в этом списке присутствует "*".
-     *
-     * Иначе — только маркер
-     *   "[attached file: name — binary/unsupported, contents not transmitted]".
-     */
     private static List<String> collectDocumentsText(JSONObject userMsg) throws InvalidRequest {
         List<String> out = new ArrayList<>();
         Object content = userMsg.opt("content");
@@ -560,7 +544,6 @@ public final class AnthropicMessagesHandler {
         return out;
     }
 
-    /** Проверка по списку из config.json (без точки, в нижнем регистре). */
     private static boolean isInlineExt(String name, Set<String> inlineExt) {
         if (name == null || inlineExt == null || inlineExt.isEmpty()) return false;
         int dot = name.lastIndexOf('.');
@@ -570,13 +553,18 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  SSE-писатель
+    //  SSE-писатель с поддержкой блоков thinking / text
     // ============================================================
 
     private static final class SseWriter {
         private final OutputStream os;
         private final Object lock = new Object();
         volatile boolean closed = false;
+
+        /** Индекс текущего открытого блока (-1 если ни один не открыт). */
+        private int blockIndex = -1;
+        /** Тип текущего открытого блока ("thinking" / "text") или null. */
+        private String blockType = null;
 
         SseWriter(OutputStream os) { this.os = os; }
 
@@ -595,14 +583,58 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        void delta(int index, String text) {
-            JSONObject d = new JSONObject();
-            d.put("type", "text_delta");
-            d.put("text", text);
+        /**
+         * Лениво открывает блок указанного типа. Если уже открыт блок
+         * другого типа — закрывает его и открывает новый с index+1.
+         */
+        private void ensureBlock(String type, JSONObject contentBlock) {
+            if (blockType != null && blockType.equals(type)) {
+                return;
+            }
+            closeCurrentBlock();
+            blockIndex++;
+            blockType = type;
+            event(new JSONObject()
+                    .put("type", "content_block_start")
+                    .put("index", blockIndex)
+                    .put("content_block", contentBlock));
+        }
+
+        /** Закрывает текущий блок, если он открыт. */
+        void closeCurrentBlock() {
+            if (blockType == null) return;
+            event(new JSONObject()
+                    .put("type", "content_block_stop")
+                    .put("index", blockIndex));
+            blockType = null;
+        }
+
+        /** Дельта рассуждений. Открывает thinking-блок при первом вызове. */
+        void thinkingDelta(String text) {
+            if (closed) return;
+            ensureBlock("thinking", new JSONObject()
+                    .put("type", "thinking")
+                    .put("thinking", ""));
             event(new JSONObject()
                     .put("type", "content_block_delta")
-                    .put("index", index)
-                    .put("delta", d));
+                    .put("index", blockIndex)
+                    .put("delta", new JSONObject()
+                            .put("type", "thinking_delta")
+                            .put("thinking", text)));
+        }
+
+        /** Дельта обычного текста. Открывает text-блок при первом вызове. */
+        void textDelta(String text) {
+            if (closed) return;
+            ensureBlock("text", new JSONObject()
+                    .put("type", "text")
+                    .put("text", ""));
+            event(new JSONObject()
+                    .put("type", "content_block_delta")
+                    .put("index", blockIndex)
+                    .put("delta", new JSONObject()
+                            .put("type", "text_delta")
+                            .put("text", text)));
         }
 
         void close() {

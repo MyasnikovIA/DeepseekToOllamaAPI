@@ -35,6 +35,9 @@ public final class AppConfig {
     public static final String DEFAULT_OLLAMA_URL = "http://192.168.15.126:11434";
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
+    /** Включён ли reasoning по умолчанию (Ollama ≥ 0.5.1, поле "think"). */
+    public static final boolean DEFAULT_THINK     = true;
+
     /**
      * Расширения, которые по умолчанию инлайнятся в content при отправке
      * документа в Ollama. Пользователь может переопределить это поле
@@ -57,17 +60,20 @@ public final class AppConfig {
     public final List<String> apiKeys;
     /** Расширения без точки в нижнем регистре; пустое множество = не инлайнить ничего. */
     public final Set<String>  inlineExtensions;
+    /** Разрешает reasoning-моделям думать (Ollama "think"). По умолчанию true. */
+    public final boolean      think;
     /** Путь к загруженному файлу или null, если используются встроенные значения. */
     public final String       sourcePath;
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      String sourcePath) {
+                      boolean think, String sourcePath) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
         this.apiKeys = apiKeys;
         this.inlineExtensions = inlineExtensions;
+        this.think = think;
         this.sourcePath = sourcePath;
     }
 
@@ -82,6 +88,7 @@ public final class AppConfig {
                 DEFAULT_PORT, DEFAULT_OLLAMA_URL, DEFAULT_MODEL,
                 Collections.emptyList(),
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
+                DEFAULT_THINK,
                 null);
     }
 
@@ -144,7 +151,6 @@ public final class AppConfig {
     }
 
     private static String defaultConfigContent() {
-        // Список расширений пишем стабильно — в порядке DEFAULT_INLINE_EXTENSIONS.
         StringBuilder exts = new StringBuilder();
         List<String> ordered = new ArrayList<>(DEFAULT_INLINE_EXTENSIONS);
         Collections.sort(ordered);
@@ -168,6 +174,12 @@ public final class AppConfig {
                 + "  // Допустимые API-ключи (x-api-key или Authorization: Bearer).\n"
                 + "  // Пустой массив = принимать любой непустой ключ.\n"
                 + "  \"api_keys\": [],\n"
+                + "\n"
+                + "  // Разрешить reasoning-моделям (deepseek-r1, qwq, …) думать.\n"
+                + "  // Если false — Ollama получит \"think\": false и не будет\n"
+                + "  // генерировать блоки рассуждений. Не-reasoning модели это\n"
+                + "  // поле игнорируют.\n"
+                + "  \"think\": " + DEFAULT_THINK + ",\n"
                 + "\n"
                 + "  // Расширения (без точки), содержимое которых инлайнится\n"
                 + "  // в content при отправке document-вложения в Ollama.\n"
@@ -211,9 +223,6 @@ public final class AppConfig {
                 }
             }
 
-            // inline_extensions:
-            //   - поле отсутствует  → значения по умолчанию (обратная совместимость)
-            //   - поле задано (даже пустым массивом) → используем как есть
             Set<String> inlineExt = new LinkedHashSet<>();
             if (o.has("inline_extensions")) {
                 JSONArray extArr = o.optJSONArray("inline_extensions");
@@ -232,11 +241,16 @@ public final class AppConfig {
                         + "используются значения по умолчанию (" + inlineExt.size() + " шт.)");
             }
 
+            boolean think = o.optBoolean("think", DEFAULT_THINK);
+
+            System.out.println("[Config] think: " + think
+                    + (o.has("think") ? " (явно)" : " (по умолчанию)"));
             System.out.println("[Config] loaded: " + path.toAbsolutePath());
             return new AppConfig(
                     port, ollamaUrl, model,
                     Collections.unmodifiableList(apiKeys),
                     Collections.unmodifiableSet(inlineExt),
+                    think,
                     path.toAbsolutePath().toString());
         } catch (IOException | RuntimeException e) {
             if (required) {
@@ -322,6 +336,7 @@ public final class AppConfig {
                 + ", model='" + model + '\''
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
+                + ", think=" + think
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';
     }

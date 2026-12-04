@@ -7,7 +7,7 @@
 
   // Предпочтительная модель. Если её нет в /api/tags —
   // берётся DEFAULT_MODEL, иначе первая доступная.
-  "model": "deepseek-r1:8b",
+  "model": "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:latest",
 
   // Допустимые API-ключи (x-api-key или Authorization: Bearer).
   // Пустой массив = принимать любой непустой ключ.
