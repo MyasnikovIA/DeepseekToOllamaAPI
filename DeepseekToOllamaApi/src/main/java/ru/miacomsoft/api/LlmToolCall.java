@@ -8,22 +8,6 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Универсальный парсер tool-call'ов от LLM.
- *
- * Поддерживает три источника:
- *   1. Ollama native tool_calls (когда клиент передал `tools` в запросе и
- *      модель вернула структурированный вызов).
- *   2. Текстовый JSON-вызов вида:
- *        [{"tool_call": {"function": "list_directory", "arguments": {"path": "C:\\!del"}}}]
- *      (такое часто генерирует модель, когда ей описали инструменты в system-prompt,
- *      но не передали их в поле `tools` запроса).
- *   3. Обычные [FETCH]-директивы (парсятся отдельно, здесь не участвуют).
- *
- * Каждый tool-call маппится в нашу внутреннюю директиву (exec:/show:/grep:)
- * с помощью toDirective(), после чего FetchOrchestrator обрабатывает её
- * точно так же, как если бы пользователь/LLM написали `[FETCH] ...`.
- */
 public final class LlmToolCall {
 
     public final String name;
@@ -33,10 +17,6 @@ public final class LlmToolCall {
         this.name = name;
         this.args = args == null ? new JSONObject() : args;
     }
-
-    // ============================================================
-    //  Парсер 1: Ollama native tool_calls
-    // ============================================================
 
     public static List<LlmToolCall> parseOllama(JSONArray arr) {
         List<LlmToolCall> list = new ArrayList<>();
@@ -61,10 +41,6 @@ public final class LlmToolCall {
         return list;
     }
 
-    // ============================================================
-    //  Парсер 2: текстовый JSON-вызов
-    // ============================================================
-
     private static final Pattern TEXT_TOOL_CALL = Pattern.compile(
             "\\{\\s*\"tool_call\"\\s*:\\s*\\{\\s*\"function\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"arguments\"\\s*:\\s*(\\{.*?\\})\\s*\\}\\s*\\}",
             Pattern.DOTALL);
@@ -84,10 +60,6 @@ public final class LlmToolCall {
         return list;
     }
 
-    /**
-     * Извлекает "сырой" JSON-массив tool-call'ов из текста ответа
-     * (для удаления из видимой части, если нужно).
-     */
     public static final Pattern RAW_JSON_BLOCK = Pattern.compile(
             "```(?:json)?\\s*(\\[\\s*\\{\\s*\"tool_call\".*?\\])\\s*```", Pattern.DOTALL);
 
@@ -96,14 +68,6 @@ public final class LlmToolCall {
         return RAW_JSON_BLOCK.matcher(text).replaceAll("").trim();
     }
 
-    // ============================================================
-    //  Маппинг в наши внутренние директивы
-    // ============================================================
-
-    /**
-     * Превращает tool-call в строку директивы, которую понимает ContextExpander.
-     * Возвращает null, если инструмент неизвестен.
-     */
     public String toDirective() {
         String lname = name == null ? "" : name.toLowerCase().trim();
 
@@ -115,7 +79,16 @@ public final class LlmToolCall {
             return "exec:dir " + p;
         }
 
-        // read_file -> show:<path> (чтобы пользователь видел содержимое)
+        // glob -> exec:dir <dir> (Hermes uses glob to list files)
+        if (lname.equals("glob")) {
+            String p = args.optString("pattern", args.optString("path", ".")).trim();
+            // Remove trailing wildcards for simple dir command
+            p = p.replaceAll("[\\*\\?].*$", "").trim();
+            if (p.isEmpty()) p = ".";
+            return "exec:dir " + p;
+        }
+
+        // read_file -> show:<path>
         if (lname.equals("read_file") || lname.equals("read") || lname.equals("cat")
                 || lname.equals("view_file")) {
             String p = args.optString("path", args.optString("file", "")).trim();
@@ -141,13 +114,13 @@ public final class LlmToolCall {
             return "exec:" + cmd;
         }
 
-        // curl / fetch_url -> curl:<args>
+        // fetch_url -> curl:<args>
         if (lname.equals("fetch_url") || lname.equals("curl") || lname.equals("http_get")) {
             String url = args.optString("url", "").trim();
             if (url.isEmpty()) return null;
             return "curl:" + url;
         }
 
-        return null; // неизвестный инструмент
+        return null;
     }
 }

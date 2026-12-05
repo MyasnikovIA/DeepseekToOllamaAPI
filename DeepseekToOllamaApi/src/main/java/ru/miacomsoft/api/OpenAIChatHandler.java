@@ -15,8 +15,10 @@ import java.util.Locale;
 /**
  * POST /v1/chat/completions  (OpenAI-совместимый)
  *
- * Часть 13.2: resolveRequestedModel отрезает суффикс " (X.X GB)" из имени
- * модели, который добавляется в /v1/models для удобства UI.
+ * Часть 14.2: Если клиент (Hermes) присылает массив `tools`, мы передаем
+ * isToolMode=true в SystemPrompt, чтобы НЕ добавлять [FETCH] инструкции.
+ * Вместо этого мы полагаемся на нативные tool_calls, которые перехватит
+ * FetchOrchestrator.
  */
 public final class OpenAIChatHandler {
 
@@ -56,6 +58,9 @@ public final class OpenAIChatHandler {
         String lastUserText = getLastUserText(req);
 
         ResolvedModel model = resolveRequestedModel(req);
+
+        JSONArray tools = req.optJSONArray("tools");
+        boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
@@ -98,7 +103,7 @@ public final class OpenAIChatHandler {
                 String role = m.optString("role", "user");
                 String content = m.optString("content", "");
                 if ("system".equals(role) && !systemHandled) {
-                    String injected = SystemPrompt.withFetchProtocol(content);
+                    String injected = SystemPrompt.withFetchProtocol(content, isToolMode);
                     ollamaMessages.put(new JSONObject().put("role", "system").put("content", injected));
                     systemHandled = true;
                 } else {
@@ -107,7 +112,7 @@ public final class OpenAIChatHandler {
             }
         }
         if (!systemHandled) {
-            String injected = SystemPrompt.withFetchProtocol("");
+            String injected = SystemPrompt.withFetchProtocol("", isToolMode);
             if (!injected.isEmpty()) {
                 JSONArray withSystem = new JSONArray();
                 withSystem.put(new JSONObject().put("role", "system").put("content", injected));
@@ -118,12 +123,11 @@ public final class OpenAIChatHandler {
             }
         }
 
-        JSONArray tools = req.optJSONArray("tools");
-
         boolean think = AppConfig.current().think && req.optBoolean("think", false);
 
         Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
                 + ", tools=" + (tools == null ? 0 : tools.length())
+                + ", isToolMode=" + isToolMode
                 + ", think=" + think + ", model=" + model.resolved()
                 + ", visiblePath=" + visiblePath);
 
@@ -160,7 +164,7 @@ public final class OpenAIChatHandler {
                             if ("system".equals(role) && !sysDone) {
                                 updated.put(new JSONObject()
                                         .put("role", "system")
-                                        .put("content", SystemPrompt.withFetchProtocol(content)));
+                                        .put("content", SystemPrompt.withFetchProtocol(content, isToolMode)));
                                 sysDone = true;
                             } else {
                                 updated.put(new JSONObject().put("role", role).put("content", content));
@@ -168,7 +172,7 @@ public final class OpenAIChatHandler {
                         }
                     }
                     if (!sysDone) {
-                        String injected = SystemPrompt.withFetchProtocol("");
+                        String injected = SystemPrompt.withFetchProtocol("", isToolMode);
                         if (!injected.isEmpty()) {
                             JSONArray withSys = new JSONArray();
                             withSys.put(new JSONObject().put("role", "system").put("content", injected));
@@ -233,7 +237,6 @@ public final class OpenAIChatHandler {
 
     private static String stripSizeSuffix(String model) {
         if (model == null) return null;
-        // Отрезает " (16.2 GB)" или " (900.0 MB)" в конце строки
         return model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
     }
 
@@ -245,7 +248,6 @@ public final class OpenAIChatHandler {
             return new ResolvedModel(active, active);
         }
 
-        // Очищаем имя от суффикса размера перед поиском в Ollama
         String requestedClean = stripSizeSuffix(requestedRaw);
 
         List<OllamaClient.ModelInfo> installed = getCachedModels();
@@ -254,7 +256,6 @@ public final class OpenAIChatHandler {
                 if (!requestedClean.equals(active)) {
                     RuntimeState.setActiveModel(requestedClean);
                 }
-                // requestedRaw оставляем для UI (SSE-ответ будет содержать имя с размером)
                 return new ResolvedModel(requestedRaw, requestedClean);
             }
         }

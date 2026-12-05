@@ -17,12 +17,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * POST /anthropic/v1/messages
- *
- * Часть 13.2: resolveRequestedModel отрезает суффикс " (X.X GB)" из имени
- * модели, который добавляется в /anthropic/v1/models.
- */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -70,6 +64,9 @@ public final class AnthropicMessagesHandler {
 
         ResolvedModel model = resolveRequestedModel(req);
 
+        JSONArray tools = req.optJSONArray("tools");
+        boolean isToolMode = tools != null && tools.length() > 0;
+
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
         if (!visiblePath && lastUserText != null) {
@@ -108,7 +105,7 @@ public final class AnthropicMessagesHandler {
 
         ParsedInput parsed;
         try {
-            parsed = parseInput(req);
+            parsed = parseInput(req, isToolMode);
         } catch (InvalidRequest ir) {
             Http.writeError(ex, 400, ir.getMessage());
             return;
@@ -128,6 +125,7 @@ public final class AnthropicMessagesHandler {
                 + ", inlineDocs=" + parsed.inlineDocCount
                 + ", think=" + think
                 + ", model=" + modelLabel
+                + ", isToolMode=" + isToolMode
                 + ", visiblePath=" + visiblePath);
 
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
@@ -150,7 +148,7 @@ public final class AnthropicMessagesHandler {
                 String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
                 replaceLastUserContent(req, newContent);
 
-                parsed = parseInput(req);
+                parsed = parseInput(req, isToolMode);
 
                 sse.textDelta("\n\n---\n\n");
             } catch (Exception e) {
@@ -163,7 +161,7 @@ public final class AnthropicMessagesHandler {
         try {
             FetchOrchestrator.Result res = FetchOrchestrator.run(
                     parsed.ollamaMessages,
-                    req.optJSONArray("tools"),
+                    tools,
                     model.resolved(),
                     model.requested(),
                     think,
@@ -209,7 +207,6 @@ public final class AnthropicMessagesHandler {
 
     private static String stripSizeSuffix(String model) {
         if (model == null) return null;
-        // Отрезает " (16.2 GB)" или " (900.0 MB)" в конце строки
         return model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
     }
 
@@ -414,13 +411,13 @@ public final class AnthropicMessagesHandler {
         InvalidRequest(String msg) { super(msg); }
     }
 
-    private static ParsedInput parseInput(JSONObject req) throws InvalidRequest {
+    private static ParsedInput parseInput(JSONObject req, boolean isToolMode) throws InvalidRequest {
         ParsedInput out = new ParsedInput();
 
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) throw new InvalidRequest("missing 'messages'");
 
-        String systemText = SystemPrompt.withFetchProtocol(req.optString("system", "").trim());
+        String systemText = SystemPrompt.withFetchProtocol(req.optString("system", "").trim(), isToolMode);
         String latestReminder = req.optString("latest_reminder", "").trim();
 
         List<JSONObject> history = new ArrayList<>();
