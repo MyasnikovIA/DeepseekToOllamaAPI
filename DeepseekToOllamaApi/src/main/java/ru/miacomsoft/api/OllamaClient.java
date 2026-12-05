@@ -45,7 +45,8 @@ public final class OllamaClient {
     //  GET /api/tags
     // ============================================================
 
-    static JSONObject tags() throws IOException, InterruptedException {
+    /** Публичный — используется SysCommand для диагностики доступности Ollama. */
+    public static JSONObject tags() throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(base() + "/api/tags"))
                 .timeout(TAGS_TIMEOUT)
