@@ -113,17 +113,14 @@ public final class AnthropicFilesHandler {
         String fileId = FileRegistry.generateId();
         String dataBase64 = Base64.getEncoder().encodeToString(filePart.data);
 
-        // Вычисляем, сколько примерно оперативной памяти займет этот файл.
-        // byte[] (исходный) + String (Base64, в Java это UTF-16 — 2 байта на символ).
         long memSize = filePart.data.length + (long) dataBase64.length() * 2;
 
         FileRegistry.FileData fileData = new FileRegistry.FileData(filename, mimeType, dataBase64, memSize);
 
-        // Проверяем лимит оперативной памяти (max_file_storage_mb)
         if (!FileRegistry.put(fileId, fileData)) {
             long totalMb = FileRegistry.getTotalBytes() / 1024 / 1024;
             long limitMb = AppConfig.current().maxFileStorageBytes / 1024 / 1024;
-            System.out.println("[FILES] REJECTED: memory limit exceeded ("
+            Log.warn(LogSubsystem.FILES, "REJECTED: memory limit exceeded ("
                     + totalMb + " MB / " + limitMb + " MB)");
 
             Http.writeError(ex, 507, "insufficient storage: memory limit exceeded ("
@@ -132,7 +129,7 @@ public final class AnthropicFilesHandler {
             return;
         }
 
-        System.out.println("[FILES] uploaded id=" + fileId
+        Log.info(LogSubsystem.FILES, "uploaded id=" + fileId
                 + " name=" + filename
                 + " mime=" + mimeType
                 + " size=" + filePart.data.length + "B"
@@ -152,7 +149,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  multipart parsing
+    //  multipart parsing (без изменений)
     // ============================================================
 
     private static final class MultipartPart {
@@ -264,7 +261,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  helpers
+    //  helpers (без изменений)
     // ============================================================
 
     private static String extractFileId(String path) {

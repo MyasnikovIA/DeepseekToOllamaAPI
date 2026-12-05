@@ -62,10 +62,6 @@ public final class OllamaClient {
         return new JSONObject(resp.body());
     }
 
-    /**
-     * Возвращает расширенную информацию о моделях.
-     * Публичный — используется ModelCommand из подпакета commands.
-     */
     public static List<ModelInfo> getModelsInfo() {
         List<ModelInfo> list = new ArrayList<>();
         try {
@@ -95,7 +91,7 @@ public final class OllamaClient {
                 }
             }
         } catch (Exception e) {
-            System.out.println("[OllamaClient] failed to fetch models: " + e.getMessage());
+            Log.warn(LogSubsystem.OLLAMA, "failed to fetch models: " + e.getMessage());
         }
         return list;
     }

@@ -61,7 +61,7 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1) ПЕРЕХВАТ КОМАНД (help / sh: / url: / model: …) ----------
+        // ---------- 1) ПЕРЕХВАТ КОМАНД (help / sh: / url: / model: / file: / sys: / macro: / log:) ----------
         String lastUserText = getLastUserText(req);
         if (CommandRouter.tryExecute(ex, lastUserText)) {
             return;
@@ -96,7 +96,7 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        System.out.println("[MSG] in messages=" + parsed.historyCount
+        Log.info(LogSubsystem.MSG, "in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
@@ -167,7 +167,7 @@ public final class AnthropicMessagesHandler {
     // ============================================================
 
     private static void handleEmbedding(HttpExchange ex, String modelName, String text) throws IOException {
-        System.out.println("[EMBED] Generating vector for text length=" + text.length()
+        Log.info(LogSubsystem.EMBED, "Generating vector for text length=" + text.length()
                 + " using model=" + modelName);
 
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
@@ -205,7 +205,7 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Вспомогательные методы (без изменений по существу)
+    //  Вспомогательные методы
     // ============================================================
 
     private static String getLastUserText(JSONObject req) {

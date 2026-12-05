@@ -14,10 +14,6 @@ import java.util.List;
  *
  * HelpCommand увидит новую команду автоматически — таблица помощи
  * генерируется из {@link #getCommands()}.
- *
- * Порядок в списке важен только для команд с перекрывающимися префиксами.
- * Все текущие префиксы (help, sh:/cmd:, url:, model:, file:, sys:, macro:)
- * уникальны, поэтому порядок не влияет на маршрутизацию.
  */
 public final class CommandRouter {
 
@@ -28,19 +24,12 @@ public final class CommandRouter {
             new ModelCommand(),
             new FileCommand(),
             new SysCommand(),
-            new MacroCommand()      // ← новое
+            new MacroCommand(),
+            new LogCommand()        // ← новое
     );
 
     private CommandRouter() {}
 
-    /**
-     * Если ввод — команда, выполняет её и возвращает true.
-     * Иначе возвращает false (запрос пойдёт в Ollama как обычный чат).
-     *
-     * Используется также внутри MacroCommand для раскрытия значения
-     * макроса как команды — поэтому метод должен быть стабильным
-     * к повторному входу (см. ThreadLocal-счётчик в MacroCommand).
-     */
     public static boolean tryExecute(HttpExchange ex, String lastUserText) throws IOException {
         if (lastUserText == null) return false;
         String trimmed = lastUserText.trim();
@@ -54,7 +43,6 @@ public final class CommandRouter {
         return false;
     }
 
-    /** Список всех зарегистрированных команд — используется HelpCommand. */
     public static List<Command> getCommands() {
         return COMMANDS;
     }

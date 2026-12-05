@@ -18,11 +18,11 @@ public class Main {
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
 
-        System.out.println("[Main] DeepSeek (Anthropic API) → Ollama proxy");
-        System.out.println("[Main] config: " + cfg);
-        System.out.println("[Main] listen:  http://127.0.0.1:" + cfg.port);
-        System.out.println("[Main] ollama:  " + cfg.ollamaUrl);
-        System.out.println("[Main] api_keys: " + (cfg.apiKeys.isEmpty()
+        Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
+        Log.info(LogSubsystem.SERVER, "config: " + cfg);
+        Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
+        Log.info(LogSubsystem.SERVER, "ollama:  " + cfg.ollamaUrl);
+        Log.info(LogSubsystem.SERVER, "api_keys: " + (cfg.apiKeys.isEmpty()
                 ? "<empty → any non-empty key accepted>"
                 : cfg.apiKeys.size() + " key(s)"));
         System.out.println();
@@ -30,10 +30,9 @@ public class Main {
         List<String> installed = listInstalledModels(cfg.ollamaUrl);
 
         cachedModel = chooseModel(installed, cfg.model);
-        System.out.println("[Main] selected model: " + cachedModel);
+        Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
         System.out.println();
 
-        // Инициализируем RuntimeState выбранной моделью
         RuntimeState.setActiveModel(cachedModel);
 
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
@@ -41,7 +40,7 @@ public class Main {
         AnthropicRouter.register(server);
         server.start();
 
-        System.out.println("[Main] ready");
+        Log.info(LogSubsystem.SERVER, "ready");
     }
 
     private static String chooseModel(List<String> installed, String preferred) {
@@ -54,7 +53,7 @@ public class Main {
                 : preferred.trim());
 
         if (installed.isEmpty()) {
-            System.out.println("[Main] /api/tags пуст или недоступен — "
+            Log.warn(LogSubsystem.SERVER, "/api/tags пуст или недоступен — "
                     + "используем \"" + preferredName + "\" без проверки");
             return preferredName;
         }
@@ -64,17 +63,17 @@ public class Main {
         }
 
         if (installed.contains(AppConfig.DEFAULT_MODEL)) {
-            System.out.println("[Main] WARNING: модель \"" + preferredName
+            Log.warn(LogSubsystem.SERVER, "модель \"" + preferredName
                     + "\" не найдена в /api/tags. Доступные: " + installed);
-            System.out.println("[Main]          берём DEFAULT_MODEL=\""
+            Log.warn(LogSubsystem.SERVER, "берём DEFAULT_MODEL=\""
                     + AppConfig.DEFAULT_MODEL + "\"");
             return AppConfig.DEFAULT_MODEL;
         }
 
         String first = installed.get(0);
-        System.out.println("[Main] WARNING: ни \"" + preferredName
+        Log.warn(LogSubsystem.SERVER, "ни \"" + preferredName
                 + "\", ни DEFAULT_MODEL не найдены в /api/tags. Доступные: " + installed);
-        System.out.println("[Main]          берём первую доступную: \"" + first + "\"");
+        Log.warn(LogSubsystem.SERVER, "берём первую доступную: \"" + first + "\"");
         return first;
     }
 
@@ -84,11 +83,11 @@ public class Main {
             JSONObject tags = OllamaClient.tags();
             JSONArray models = tags.optJSONArray("models");
             if (models == null || models.length() == 0) {
-                System.out.println("[Main] Ollama: моделей не найдено (пустой /api/tags)");
+                Log.info(LogSubsystem.SERVER, "Ollama: моделей не найдено (пустой /api/tags)");
                 return names;
             }
 
-            System.out.println("[Main] Ollama: установлено моделей: " + models.length());
+            Log.info(LogSubsystem.SERVER, "Ollama: установлено моделей: " + models.length());
             for (int i = 0; i < models.length(); i++) {
                 JSONObject m = models.optJSONObject(i);
                 if (m == null) continue;
@@ -124,10 +123,10 @@ public class Main {
                     }
                     if (d.length() > 0) line.append("  [").append(d).append("]");
                 }
-                System.out.println(line);
+                Log.info(LogSubsystem.SERVER, line.toString());
             }
         } catch (Exception e) {
-            System.out.println("[Main] /api/tags failed: " + e.getMessage());
+            Log.warn(LogSubsystem.SERVER, "/api/tags failed: " + e.getMessage());
         }
         return names;
     }

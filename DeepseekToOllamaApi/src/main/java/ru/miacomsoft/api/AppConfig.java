@@ -15,37 +15,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/**
- * Конфигурация прокси. Загружается один раз при старте из config.json.
- *
- * Порядок поиска файла:
- *   1) -Dconfig=<path>       — явный путь через системное свойство
- *   2) args[]                — первый не-флаговый аргумент как путь
- *   3) <jar-dir>/config.json — рядом с приложением
- *   4) ./config.json         — рабочий каталог
- *   5) если файла нет нигде — создаётся со значениями по умолчанию
- *      и сразу применяется.
- *
- * В файле допускаются комментарии // … и /* … *\/ — они вырезаются
- * перед парсингом JSON (см. stripComments).
- */
 public final class AppConfig {
 
     public static final int    DEFAULT_PORT       = 8082;
     public static final String DEFAULT_OLLAMA_URL = "http://192.168.15.126:11434";
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
-    /** Включён ли reasoning по умолчанию (Ollama ≥ 0.5.1, поле "think"). */
     public static final boolean DEFAULT_THINK     = true;
 
-    /** Максимальный объём памяти (в МБ) для хранения загруженных файлов (по умолчанию 256 МБ). */
     public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
 
-    /**
-     * Расширения, которые по умолчанию инлайнятся в content при отправке
-     * документа в Ollama. Пользователь может переопределить это поле
-     * в config.json через "inline_extensions".
-     */
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
@@ -61,13 +40,9 @@ public final class AppConfig {
     public final String       ollamaUrl;
     public final String       model;
     public final List<String> apiKeys;
-    /** Расширения без точки в нижнем регистре; пустое множество = не инлайнить ничего. */
     public final Set<String>  inlineExtensions;
-    /** Разрешает reasoning-моделям думать (Ollama "think"). */
     public final boolean      think;
-    /** Максимальный объём памяти (в байтах) для хранения всех файлов. */
     public final long         maxFileStorageBytes;
-    /** Путь к загруженному файлу или null, если используются встроенные значения. */
     public final String       sourcePath;
 
     private AppConfig(int port, String ollamaUrl, String model,
@@ -124,9 +99,9 @@ public final class AppConfig {
                 Files.createDirectories(parent);
             }
             Files.writeString(target, defaultConfigContent(), StandardCharsets.UTF_8);
-            System.out.println("[Config] файл не найден — создан по умолчанию: " + abs);
+            Log.info(LogSubsystem.CONFIG, "файл не найден — создан по умолчанию: " + abs);
         } catch (IOException e) {
-            System.out.println("[Config] WARN: не удалось создать " + abs
+            Log.warn(LogSubsystem.CONFIG, "не удалось создать " + abs
                     + ": " + e.getMessage() + " — используются встроенные значения");
             return defaults();
         }
@@ -211,7 +186,7 @@ public final class AppConfig {
 
             int port = o.optInt("port", DEFAULT_PORT);
             if (port <= 0 || port > 65535) {
-                System.out.println("[Config] некорректный порт " + port
+                Log.warn(LogSubsystem.CONFIG, "некорректный порт " + port
                         + " — берём " + DEFAULT_PORT);
                 port = DEFAULT_PORT;
             }
@@ -244,11 +219,11 @@ public final class AppConfig {
                         if (!e.isEmpty()) inlineExt.add(e);
                     }
                 }
-                System.out.println("[Config] inline_extensions: задано явно, "
+                Log.info(LogSubsystem.CONFIG, "inline_extensions: задано явно, "
                         + inlineExt.size() + " шт.");
             } else {
                 inlineExt.addAll(DEFAULT_INLINE_EXTENSIONS);
-                System.out.println("[Config] inline_extensions: не задано — "
+                Log.info(LogSubsystem.CONFIG, "inline_extensions: не задано — "
                         + "используются значения по умолчанию (" + inlineExt.size() + " шт.)");
             }
 
@@ -256,17 +231,17 @@ public final class AppConfig {
 
             long maxStorageMb = o.optLong("max_file_storage_mb", DEFAULT_MAX_FILE_STORAGE_MB);
             if (maxStorageMb <= 0) {
-                System.out.println("[Config] некорректный max_file_storage_mb " + maxStorageMb
+                Log.warn(LogSubsystem.CONFIG, "некорректный max_file_storage_mb " + maxStorageMb
                         + " — берём " + DEFAULT_MAX_FILE_STORAGE_MB);
                 maxStorageMb = DEFAULT_MAX_FILE_STORAGE_MB;
             }
             long maxFileStorageBytes = maxStorageMb * 1024 * 1024;
 
-            System.out.println("[Config] think: " + think
+            Log.info(LogSubsystem.CONFIG, "think: " + think
                     + (o.has("think") ? " (явно)" : " (по умолчанию)"));
-            System.out.println("[Config] max_file_storage_mb: " + maxStorageMb
+            Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb
                     + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
-            System.out.println("[Config] loaded: " + path.toAbsolutePath());
+            Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
             return new AppConfig(
                     port, ollamaUrl, model,
@@ -277,19 +252,15 @@ public final class AppConfig {
                     path.toAbsolutePath().toString());
         } catch (IOException | RuntimeException e) {
             if (required) {
-                System.out.println("[Config] FATAL: не удалось прочитать "
+                Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать "
                         + path + ": " + e.getMessage());
                 throw new RuntimeException("cannot load config: " + path, e);
             }
-            System.out.println("[Config] WARN: " + path + " не прочитан ("
+            Log.warn(LogSubsystem.CONFIG, path + " не прочитан ("
                     + e.getMessage() + ") — используются встроенные значения");
             return defaults();
         }
     }
-
-    // ============================================================
-    //  Удаление комментариев // и /* … *\/ перед JSON-парсингом
-    // ============================================================
 
     static String stripComments(String text) {
         if (text == null || text.isEmpty()) return "";
