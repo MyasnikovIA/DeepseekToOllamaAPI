@@ -20,13 +20,9 @@ public class CommandExecutor {
         void onOutput(String text);
     }
 
-    /**
-     * Результат executeCapture: отдельно exit code, вывод и флаг таймаута.
-     * Используется контекст-экспандером `exec:` (см. ExecCommand).
-     */
     public static final class CaptureResult {
-        public final int     exitCode;   // -1 при timeout/kill/ошибке
-        public final String  output;     // merged stdout+stderr (UTF-8)
+        public final int     exitCode;
+        public final String  output;
         public final boolean timedOut;
         public final boolean cancelled;
 
@@ -57,8 +53,6 @@ public class CommandExecutor {
 
     private static final long PAUSE_PROBE_MS = 200L;
     private static final long PENDING_TTL_MS = 5L * 60L * 1000L;
-
-    /** Лимит захваченного вывода для executeCapture. */
     private static final int MAX_CAPTURE_CHARS = 1_000_000;
 
     private static final class PendingSession {
@@ -151,7 +145,7 @@ public class CommandExecutor {
     }
 
     // ============================================================
-    //  Терминальный путь (sh: / cmd:) — с pending-сессиями
+    //  Терминальный путь (sh: / cmd:)
     // ============================================================
 
     public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
@@ -274,24 +268,32 @@ public class CommandExecutor {
     }
 
     // ============================================================
-    //  Неинтерактивный захват (exec:) — НЕ трогает pending/currentProcess
+    //  Неинтерактивный захват (exec:) — с опциональным live-стримом
     // ============================================================
 
-    /**
-     * Запускает команду, захватывает stdout+stderr (merged), возвращает
-     * CaptureResult. stdin процесса немедленно закрывается: если команда
-     * пытается читать stdin (sudo, ssh, cat без аргумента, ...), она
-     * получит EOF и завершится ошибкой — это ожидаемое поведение для
-     * LLM-issued команд.
-     *
-     * НЕ взаимодействует с терминальными pending-сессиями: параллельный
-     * `sh:` или `sudo` не пострадает и не будет перехвачен.
-     *
-     * Учитывает /cancel: периодически сверяет RuntimeState.getFetchCancelToken()
-     * с захваченным в начале. Если токен изменился — процесс убивается,
-     * возвращается CaptureResult(cancelled=true).
-     */
+    /** Без live-стрима (обратная совместимость). */
     public static CaptureResult executeCapture(String command, long timeoutSeconds) {
+        return executeCapture(command, timeoutSeconds, null);
+    }
+
+    /**
+     * Запускает команду, захватывает stdout+stderr (merged).
+     *
+     * Если liveSink != null — каждый чанк (с вырезанными ANSI-последовательностями
+     * и \r) немедленно отправляется в liveSink.onOutput(...). Это позволяет
+     * стримить вывод exec:-команды прямо в чат, пока процесс ещё работает.
+     *
+     * stdin процесса немедленно закрывается: sudo, ssh, cat-без-аргумента
+     * получат EOF и завершатся ошибкой — это ожидаемое поведение.
+     *
+     * НЕ взаимодействует с pending-сессиями: параллельный sh:sudo su
+     * не пострадает и не будет перехвачен.
+     *
+     * Учитывает /cancel: сравнивает RuntimeState.getFetchCancelToken()
+     * с захваченным в начале; при изменении убивает процесс.
+     */
+    public static CaptureResult executeCapture(String command, long timeoutSeconds,
+                                               OutputCallback liveSink) {
         List<String> cmdList;
         Charset cs = StandardCharsets.UTF_8;
 
@@ -315,7 +317,6 @@ public class CommandExecutor {
 
             Process process = pb.start();
 
-            // Закрываем stdin, чтобы интерактивные команды не «висели».
             try { process.getOutputStream().close(); } catch (IOException ignored) {}
 
             StringBuilder output = new StringBuilder();
@@ -331,39 +332,57 @@ public class CommandExecutor {
                         process.destroyForcibly();
                         break;
                     }
-                    if (output.length() + len > MAX_CAPTURE_CHARS) {
+
+                    // ANSI-очистка до записи в output и до отправки в liveSink,
+                    // чтобы чат и контекст LLM видели одинаково чистый текст.
+                    String chunk = new String(buf, 0, len);
+                    chunk = ANSI_PATTERN.matcher(chunk).replaceAll("");
+                    chunk = chunk.replace("\r", "");
+                    if (chunk.isEmpty()) continue;
+
+                    if (output.length() + chunk.length() > MAX_CAPTURE_CHARS) {
                         int remaining = MAX_CAPTURE_CHARS - output.length();
-                        if (remaining > 0) output.append(buf, 0, remaining);
+                        if (remaining > 0) {
+                            String tail = chunk.substring(0, remaining);
+                            output.append(tail);
+                            if (liveSink != null) liveSink.onOutput(tail);
+                        }
                         truncated = true;
                         process.destroyForcibly();
                         break;
                     }
-                    output.append(buf, 0, len);
+
+                    output.append(chunk);
+                    if (liveSink != null) liveSink.onOutput(chunk);
                 }
             }
 
             if (cancelled) {
-                return new CaptureResult(-1,
-                        output + "\n[CANCELLED by /cancel]",
-                        false, true);
+                String msg = "\n[CANCELLED by /cancel]";
+                if (liveSink != null) liveSink.onOutput(msg);
+                return new CaptureResult(-1, output + msg, false, true);
             }
 
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
-                return new CaptureResult(-1,
-                        output + "\n[TIMEOUT: command killed after " + timeoutSeconds + "s]",
-                        true, false);
+                String msg = "\n[TIMEOUT: command killed after " + timeoutSeconds + "s]";
+                if (liveSink != null) liveSink.onOutput(msg);
+                return new CaptureResult(-1, output + msg, true, false);
             }
 
             int exit = process.exitValue();
+            String tail = "";
             if (truncated) {
-                output.append("\n[OUTPUT TRUNCATED at ").append(MAX_CAPTURE_CHARS).append(" chars]");
+                tail = "\n[OUTPUT TRUNCATED at " + MAX_CAPTURE_CHARS + " chars]";
+                if (liveSink != null) liveSink.onOutput(tail);
             }
-            return new CaptureResult(exit, output.toString(), false, false);
+            return new CaptureResult(exit, output + tail, false, false);
 
         } catch (Exception e) {
-            return new CaptureResult(-1, "[Execution error: " + e.getMessage() + "]", false, false);
+            String msg = "[Execution error: " + e.getMessage() + "]";
+            if (liveSink != null) liveSink.onOutput(msg);
+            return new CaptureResult(-1, msg, false, false);
         }
     }
 }

@@ -20,11 +20,13 @@ import java.util.regex.Pattern;
 /**
  * POST /anthropic/v1/messages
  *
- * Anthropic Messages API → Ollama /api/chat.
+ * Anthropic Messages API → Ollama /api/chat, с оркестратором [FETCH].
  *
- * Если AppConfig.allowLlmFetch=true, диалог ведётся через FetchOrchestrator:
- * после каждого ответа LLM проверяется наличие [FETCH] директив и при
- * необходимости выполняется дозагрузка контекста с повторной отправкой.
+ * Изменения в части 9.3:
+ *   - visible-экспандеры (exec:, show:) обрабатываются ОТДЕЛЬНЫМ путём:
+ *     SSE открывается сразу, вывод стримится в чат, затем в историю LLM
+ *     подставляется структурированный блок; оркестратор вызывается с
+ *     preStarted=true, чтобы не переинициализировать message_start.
  */
 public final class AnthropicMessagesHandler {
 
@@ -32,7 +34,7 @@ public final class AnthropicMessagesHandler {
 
     private static final int MAX_ASSISTANT_CHARS       = 4000;
     private static final int MAX_USER_CHARS            = 8000;
-    private static final int MAX_USER_CHARS_WITH_FILES = 24000;
+    private static final int MAX_USER_CHARS_WITH_FILES = 64000;
     private static final int MAX_INLINE_FILE_CHARS     = 15000;
     private static final int MAX_PROMPT_CHARS          = 6000;
     private static final int MIN_KEEP_MESSAGES         = 4;
@@ -71,21 +73,22 @@ public final class AnthropicMessagesHandler {
 
         String lastUserText = getLastUserText(req);
 
-        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ ----------
-        if (lastUserText != null) {
+        // ---------- 1) МОДЕЛЬ (нужна для startMessage) ----------
+        ResolvedModel model = resolveRequestedModel(req);
+
+        // ---------- 2) ВИДИМЫЙ ЭКСПАНДЕР (exec: / show:) ----------
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
+
+        // ---------- 3) НЕВИДИМЫЙ ЭКСПАНДЕР (read: / readdir: / curl:) ----------
+        if (!visiblePath && lastUserText != null) {
             try {
-                String expanded = CommandRouter.tryExpandContext(lastUserText);
+                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
                 if (expanded != null) {
                     int nl = lastUserText.indexOf('\n');
                     String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
-
-                    String newContent = query.isEmpty()
-                            ? expanded
-                            : expanded + "\n\n" + query;
-
+                    String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
                     replaceLastUserContent(req, newContent);
                     lastUserText = newContent;
-
                     Log.info(LogSubsystem.MSG, "context expansion: "
                             + expanded.length() + " chars injected into last user message");
                 }
@@ -95,21 +98,18 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // ---------- 2) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
-        if (lastUserText != null && CommandRouter.tryExecute(ex, lastUserText)) {
+        // ---------- 4) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
+        if (!visiblePath && lastUserText != null && CommandRouter.tryExecute(ex, lastUserText)) {
             return;
         }
 
-        // ---------- 3) МОДЕЛЬ ----------
-        ResolvedModel model = resolveRequestedModel(req);
-
-        // ---------- 4) EMBEDDING ----------
+        // ---------- 5) EMBEDDING ----------
         if (isEmbeddingModel(model.resolved()) && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, model, lastUserText);
             return;
         }
 
-        // ---------- 5) ЧАТ ----------
+        // ---------- 6) ЧАТ ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
         if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
@@ -138,8 +138,10 @@ public final class AnthropicMessagesHandler {
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
                 + ", think=" + think
-                + ", model=" + modelLabel);
+                + ", model=" + modelLabel
+                + ", visiblePath=" + visiblePath);
 
+        // ---------- 7) ОТКРЫТИЕ SSE ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -149,6 +151,29 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
+        if (visiblePath) {
+            // Одна итерация видимого экспандера, потом — обычный цикл LLM.
+            sse.startMessage(model.requested());
+            try {
+                int nl = lastUserText.indexOf('\n');
+                String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
+
+                String expanded = CommandRouter.tryExpandContext(lastUserText, false, sse::textDelta);
+
+                String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
+                replaceLastUserContent(req, newContent);
+
+                // Перечитываем input, т.к. последнее user-сообщение изменилось.
+                parsed = parseInput(req);
+
+                sse.textDelta("\n\n---\n\n");
+            } catch (Exception e) {
+                Log.error(LogSubsystem.MSG, "visible expander failed: " + e.getMessage());
+                sse.fail("visible expander failed: " + e.getMessage());
+                return;
+            }
+        }
+
         try {
             FetchOrchestrator.Result res = FetchOrchestrator.run(
                     parsed.ollamaMessages,
@@ -156,7 +181,8 @@ public final class AnthropicMessagesHandler {
                     model.requested(),
                     think,
                     sse,
-                    sse::isClosed);
+                    sse::isClosed,
+                    visiblePath);   // preStarted = visiblePath
             Log.info(LogSubsystem.MSG, "orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
                     + ", error=" + (res.error == null ? "<none>" : res.error));
@@ -167,7 +193,12 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Подмена последнего user-сообщения (для read:/readdir:/curl:)
+    //  replaceLastUserContent + resolveRequestedModel + findAutoAlias
+    //  + getCachedModels + isEmbeddingModel + handleEmbedding + getLastUserText
+    //  + extractUrlsFromText + parseInput + computeWindowStart + costOf
+    //  + extractUserText + extractAssistantText + extractFileNames
+    //  + collectImages + collectDocumentsText + isInlineExt
+    //  (без изменений относительно части 7.3/8.2, кроме MAX_USER_CHARS_WITH_FILES = 64000)
     // ============================================================
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {
@@ -199,21 +230,12 @@ public final class AnthropicMessagesHandler {
         }
     }
 
-    // ============================================================
-    //  resolveRequestedModel / findAutoAlias / getCachedModels
-    //  (без изменений)
-    // ============================================================
-
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
         String active = RuntimeState.getActiveModel();
-
-        if (requested.isEmpty()) {
-            return new ResolvedModel(active, active);
-        }
+        if (requested.isEmpty()) return new ResolvedModel(active, active);
 
         List<OllamaClient.ModelInfo> installed = getCachedModels();
-
         for (OllamaClient.ModelInfo info : installed) {
             if (info.name.equals(requested)) {
                 if (!requested.equals(active)) {
@@ -223,14 +245,12 @@ public final class AnthropicMessagesHandler {
                 return new ResolvedModel(requested, requested);
             }
         }
-
         String autoAlias = findAutoAlias(requested, installed);
         if (autoAlias != null) {
             RuntimeState.setActiveModel(autoAlias);
             Log.info(LogSubsystem.MSG, "auto-alias: " + requested + " → " + autoAlias);
             return new ResolvedModel(requested, autoAlias);
         }
-
         Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requested
                 + " — falling back to active=" + active);
         return new ResolvedModel(requested, active);
@@ -239,11 +259,8 @@ public final class AnthropicMessagesHandler {
     private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
         if (installed.isEmpty()) return null;
         String lower = requested.toLowerCase(Locale.ROOT);
-
         List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
-        for (OllamaClient.ModelInfo info : installed) {
-            if (!info.isEmbedding) chatModels.add(info);
-        }
+        for (OllamaClient.ModelInfo info : installed) if (!info.isEmbedding) chatModels.add(info);
         if (chatModels.isEmpty()) return null;
 
         if (lower.contains("coder") || lower.contains("code")) {
@@ -252,44 +269,36 @@ public final class AnthropicMessagesHandler {
                 if (n.contains("coder") || n.contains("code")) return info.name;
             }
         }
-
         if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
             OllamaClient.ModelInfo smallest = null;
-            for (OllamaClient.ModelInfo info : chatModels) {
+            for (OllamaClient.ModelInfo info : chatModels)
                 if (smallest == null || info.sizeBytes < smallest.sizeBytes) smallest = info;
-            }
             if (smallest != null) return smallest.name;
         }
-
         if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
             OllamaClient.ModelInfo largest = null;
-            for (OllamaClient.ModelInfo info : chatModels) {
+            for (OllamaClient.ModelInfo info : chatModels)
                 if (largest == null || info.sizeBytes > largest.sizeBytes) largest = info;
-            }
             if (largest != null) return largest.name;
         }
-
         if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("r1") || n.contains("reason")) return info.name;
             }
         }
-
         if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("vl") || n.contains("vision") || n.contains("llava") || n.contains("moondream")) return info.name;
             }
         }
-
         if (lower.contains("gpt") || lower.contains("oss")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("gpt") || n.contains("oss")) return info.name;
             }
         }
-
         return null;
     }
 
@@ -327,7 +336,6 @@ public final class AnthropicMessagesHandler {
 
         try {
             sse.startMessage(model.requested());
-
             try {
                 JSONArray vector = OllamaClient.embed(model.resolved(), text);
                 StringBuilder sb = new StringBuilder();
@@ -343,7 +351,6 @@ public final class AnthropicMessagesHandler {
             } catch (Exception e) {
                 sse.textDelta("❌ Embedding failed: " + e.getMessage());
             }
-
             sse.finish("end_turn");
         } catch (Exception e) {
             sse.fail("Embedding error: " + e.getMessage());
@@ -353,15 +360,12 @@ public final class AnthropicMessagesHandler {
     private static String getLastUserText(JSONObject req) {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) return null;
-
         for (int i = messages.length() - 1; i >= 0; i--) {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
-
             if ("user".equals(m.optString("role", ""))) {
                 Object content = m.opt("content");
                 if (content instanceof String s) return s;
-
                 if (content instanceof JSONArray parts) {
                     StringBuilder sb = new StringBuilder();
                     for (int j = 0; j < parts.length(); j++) {
@@ -381,18 +385,13 @@ public final class AnthropicMessagesHandler {
     private static List<String> extractUrlsFromText(String text) {
         List<String> urls = new ArrayList<>();
         if (text == null || text.isEmpty()) return urls;
-
         Pattern p1 = Pattern.compile("!\\[.*?\\]\\((https?://[^\\)]+)\\)");
         Matcher m1 = p1.matcher(text);
-        while (m1.find()) {
-            urls.add(m1.group(1));
-        }
-
+        while (m1.find()) urls.add(m1.group(1));
         if (text.trim().toLowerCase().startsWith("url:")) {
             String u = text.trim().substring(4).trim();
             if (u.startsWith("http")) urls.add(u);
         }
-
         return urls;
     }
 
@@ -409,11 +408,9 @@ public final class AnthropicMessagesHandler {
 
     private static ParsedInput parseInput(JSONObject req) throws InvalidRequest {
         ParsedInput out = new ParsedInput();
-
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) throw new InvalidRequest("missing 'messages'");
 
-        // Инъекция [FETCH-PROTOCOL] в системный промпт.
         String systemText = SystemPrompt.withFetchProtocol(req.optString("system", "").trim());
         String latestReminder = req.optString("latest_reminder", "").trim();
 
@@ -436,10 +433,7 @@ public final class AnthropicMessagesHandler {
 
         int lastUserIdx = -1;
         for (int i = history.size() - 1; i >= 0; i--) {
-            if ("user".equals(history.get(i).optString("role", ""))) {
-                lastUserIdx = i;
-                break;
-            }
+            if ("user".equals(history.get(i).optString("role", ""))) { lastUserIdx = i; break; }
         }
         if (lastUserIdx < 0) throw new InvalidRequest("no user message in 'messages'");
 
@@ -451,10 +445,7 @@ public final class AnthropicMessagesHandler {
         if (startIdx > 0) {
             if (systemFull.length() > 0) systemFull.append("\n\n");
             systemFull.append("[earlier history omitted, ")
-                    .append(startIdx)
-                    .append(" message")
-                    .append(startIdx == 1 ? "" : "s")
-                    .append("]");
+                    .append(startIdx).append(" message").append(startIdx == 1 ? "" : "s").append("]");
         }
         if (!latestReminder.isEmpty()) {
             if (systemFull.length() > 0) systemFull.append("\n\n");
@@ -473,9 +464,7 @@ public final class AnthropicMessagesHandler {
 
             if ("user".equals(role)) {
                 String text = extractUserText(m);
-                if (text.isEmpty() && !isLastUser) {
-                    text = "[no text]";
-                }
+                if (text.isEmpty() && !isLastUser) text = "[no text]";
 
                 List<String> fileNames = extractFileNames(m, isLastUser);
                 if (!fileNames.isEmpty() && !isLastUser) {
@@ -506,19 +495,14 @@ public final class AnthropicMessagesHandler {
                 um.put("content", text);
 
                 JSONArray images = collectImages(m);
-
                 List<String> urls = extractUrlsFromText(text);
                 for (String u : urls) {
                     UrlFetcher.Result res = UrlFetcher.fetch(u);
-                    if (res.base64Image != null) {
-                        images.put(res.base64Image);
-                    }
+                    if (res.base64Image != null) images.put(res.base64Image);
                 }
-
                 if (images.length() > 0) um.put("images", images);
 
                 out.ollamaMessages.put(um);
-
             } else {
                 String text = extractAssistantText(m);
                 if (text.isEmpty()) text = "[no text]";
@@ -530,7 +514,6 @@ public final class AnthropicMessagesHandler {
                         .put("content", text));
             }
         }
-
         return out;
     }
 
@@ -601,18 +584,15 @@ public final class AnthropicMessagesHandler {
         List<String> names = new ArrayList<>();
         Object content = userMsg.opt("content");
         if (!(content instanceof JSONArray parts)) return names;
-
         for (int i = 0; i < parts.length(); i++) {
             JSONObject p = parts.optJSONObject(i);
             if (p == null) continue;
             String type = p.optString("type", "");
             if (!"image".equals(type) && !"document".equals(type)) continue;
-
             JSONObject src = p.optJSONObject("source");
             if (src == null || !"file".equals(src.optString("type", ""))) continue;
             String fileId = src.optString("file_id", "");
             if (fileId.isEmpty()) continue;
-
             FileRegistry.FileData f = FileRegistry.get(fileId);
             if (f == null) {
                 if (strict) throw new InvalidRequest("invalid file_id: " + fileId);
@@ -627,17 +607,14 @@ public final class AnthropicMessagesHandler {
         JSONArray images = new JSONArray();
         Object content = userMsg.opt("content");
         if (!(content instanceof JSONArray parts)) return images;
-
         for (int i = 0; i < parts.length(); i++) {
             JSONObject p = parts.optJSONObject(i);
             if (p == null) continue;
             if (!"image".equals(p.optString("type", ""))) continue;
-
             JSONObject src = p.optJSONObject("source");
             if (src == null || !"file".equals(src.optString("type", ""))) continue;
             String fileId = src.optString("file_id", "");
             if (fileId.isEmpty()) continue;
-
             FileRegistry.FileData f = FileRegistry.get(fileId);
             if (f == null) throw new InvalidRequest("invalid file_id: " + fileId);
             images.put(f.dataBase64);
@@ -649,28 +626,22 @@ public final class AnthropicMessagesHandler {
         List<String> out = new ArrayList<>();
         Object content = userMsg.opt("content");
         if (!(content instanceof JSONArray parts)) return out;
-
         Set<String> inlineExt = AppConfig.current().inlineExtensions;
         boolean allowAll = inlineExt != null && inlineExt.contains("*");
-
         for (int i = 0; i < parts.length(); i++) {
             JSONObject p = parts.optJSONObject(i);
             if (p == null) continue;
             if (!"document".equals(p.optString("type", ""))) continue;
-
             JSONObject src = p.optJSONObject("source");
             if (src == null || !"file".equals(src.optString("type", ""))) continue;
             String fileId = src.optString("file_id", "");
             if (fileId.isEmpty()) continue;
-
             FileRegistry.FileData f = FileRegistry.get(fileId);
             if (f == null) throw new InvalidRequest("invalid file_id: " + fileId);
-
             if (!allowAll && !isInlineExt(f.name, inlineExt)) {
                 out.add("[attached file: " + f.name + " — binary/unsupported, contents not transmitted]");
                 continue;
             }
-
             try {
                 byte[] bytes = Base64.getDecoder().decode(f.dataBase64);
                 String text = new String(bytes, StandardCharsets.UTF_8);

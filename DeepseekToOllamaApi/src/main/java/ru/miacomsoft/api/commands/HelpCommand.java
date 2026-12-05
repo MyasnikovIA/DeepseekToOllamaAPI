@@ -53,58 +53,52 @@ public class HelpCommand implements Command {
 
     private String buildHelpText() {
         AppConfig cfg = AppConfig.current();
-
         StringBuilder sb = new StringBuilder();
+
         sb.append("### Commands\n\n");
         sb.append("| Command | Description |\n");
         sb.append("|---|---|\n");
-
-        List<Command> commands = CommandRouter.getCommands();
-        for (Command cmd : commands) {
+        for (Command cmd : CommandRouter.getCommands()) {
             sb.append("| `").append(cmd.getName()).append("` | ")
                     .append(cmd.getDescription()).append(" |\n");
         }
 
-        sb.append("\n### Context expanders (inject content into chat for the LLM)\n\n");
-        sb.append("| Command | Description | LLM can call? |\n");
-        sb.append("|---|---|---|\n");
-        List<ContextExpander> expanders = CommandRouter.getExpanders();
-        for (ContextExpander e : expanders) {
+        sb.append("\n### Context expanders\n\n");
+        sb.append("| Command | User sees? | LLM sees? | LLM may call? | Description |\n");
+        sb.append("|---|---|---|---|---|\n");
+        for (ContextExpander e : CommandRouter.getExpanders()) {
             sb.append("| `").append(e.getName()).append("` | ")
-                    .append(e.getDescription()).append(" | ")
-                    .append(e.allowedForLlm() ? "✅" : "❌").append(" |\n");
+                    .append(e.visibleToUser() ? "✅ streamed" : "❌ (only `✅ Got N chars`)").append(" | ")
+                    .append("✅ in history").append(" | ")
+                    .append(e.allowedForLlm() ? "✅" : "❌").append(" | ")
+                    .append(e.getDescription()).append(" |\n");
         }
 
-        sb.append("\n### LLM self-fetch (automatic refinement)\n\n");
+        sb.append("\n**Видимость — что куда попадает:**\n");
+        sb.append("- `read:` / `readdir:` / `curl:` — контент идёт ТОЛЬКО в контекст LLM. ")
+                .append("Пользователь видит короткий прогресс (`⏳` + `✅ Got N chars`).\n");
+        sb.append("- `exec:` / `show:` — контент стримится в чат пользователю И записывается ")
+                .append("в историю LLM, поэтому учитывается во всех дальнейших ответах.\n");
+        sb.append("- `sh:` — интерактивный терминал, вывод виден только пользователю ")
+                .append("(в LLM НЕ идёт).\n");
+
+        sb.append("\n### LLM self-fetch\n\n");
         if (cfg.allowLlmFetch) {
             sb.append("- status: ✅ enabled (`allow_llm_fetch=true`)\n");
-            sb.append("- the LLM may emit `[FETCH] <cmd>` lines on its own — the server executes them, ")
-                    .append("appends the results as `[system: automatic refinement]`, and calls the LLM again\n");
             sb.append("- max iterations: ").append(cfg.maxFetchIterations).append("\n");
             sb.append("- `exec:` for LLM: ")
-                    .append(cfg.allowLlmExec ? "✅ enabled (`allow_llm_exec=true`)" : "❌ disabled (`allow_llm_exec=false`)")
+                    .append(cfg.allowLlmExec ? "✅ enabled" : "❌ disabled (`allow_llm_exec=false`)")
                     .append("\n");
-            sb.append("- shown in chat as: `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`\n");
-            sb.append("- interrupt with `/cancel` (pending shell + fetch both abort)\n");
+            sb.append("- shown as: `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`\n");
+            sb.append("- interrupt: `/cancel`\n");
         } else {
-            sb.append("- status: ❌ disabled (`allow_llm_fetch=false` in config.json)\n");
+            sb.append("- status: ❌ disabled (`allow_llm_fetch=false`)\n");
         }
 
-        sb.append("\n**`exec:` vs `sh:`**\n");
-        sb.append("- `exec:<cmd>` — runs non-interactively, output goes into LLM context ")
-                .append("(same as `read:` / `curl:`); stdin closed, so `sudo`/`ssh` will fail\n");
-        sb.append("- `sh:<cmd>` — interactive-friendly, output visible to you only; ")
-                .append("supports password prompts, `sudo su`, etc.\n");
-
-        sb.append("\n**Path prefixes for `read:` / `readdir:`:**\n");
-        sb.append("- `path` or `./path` — relative to working directory (see `cd:`)\n");
-        sb.append("- `~/path` — relative to user home\n");
-        sb.append("- `/abs/path` or `c:\\abs\\path` — absolute\n");
-        sb.append("- `@path` or `@../path` — relative to the **directory of the last read file**\n");
-
         sb.append("\n**Follow-up on the second line:**\n");
-        sb.append("```\nread:src/Main.java\nОбъясни этот код\n```\n");
         sb.append("```\nexec:ls -la\nЧто здесь лежит?\n```\n");
+        sb.append("```\nshow:src/Main.java\nОбъясни этот код\n```\n");
+        sb.append("```\nread:src/Main.java\nОбъясни этот код\n```\n");
 
         String activeModel = RuntimeState.getActiveModel();
         sb.append("\n**Current model:** `").append(activeModel).append("`")
@@ -112,8 +106,7 @@ public class HelpCommand implements Command {
         sb.append("\n**Working directory:** `").append(RuntimeState.getWorkingDirectory()).append("`");
         String lastDir = RuntimeState.getLastReadDirectory();
         if (lastDir != null) {
-            sb.append("\n**Last read directory:** `").append(lastDir).append("`")
-                    .append(" *(base for `@` paths)*");
+            sb.append("\n**Last read directory:** `").append(lastDir).append("` *(base for `@` paths)*");
         }
         return sb.toString();
     }

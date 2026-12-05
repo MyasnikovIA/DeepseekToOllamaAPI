@@ -14,10 +14,12 @@ import java.util.Locale;
 /**
  * Центральный реестр команд и контекст-экспандеров.
  *
- * tryExpandContext(input, fromLlm):
+ * tryExpandContext(input, fromLlm, sink):
  *   - fromLlm=false — пользовательский ввод в чат; любой экспандер разрешён;
  *   - fromLlm=true  — директива [FETCH] от LLM; экспандер должен
- *                     вернуть allowedForLlm()=true, иначе — IOException.
+ *                     вернуть allowedForLlm()=true, иначе — IOException;
+ *   - sink != null  — для visibleToUser()-экспандеров (exec:, show:) вывод
+ *                     стримится в sink.onOutput(...) по мере готовности.
  */
 public final class CommandRouter {
 
@@ -38,7 +40,8 @@ public final class CommandRouter {
             new ReadCommand(),
             new ReadDirCommand(),
             new CurlCommand(),
-            new ExecCommand()           // ← новое
+            new ExecCommand(),
+            new ShowCommand()
     );
 
     private CommandRouter() {}
@@ -78,16 +81,23 @@ public final class CommandRouter {
         return false;
     }
 
-    /** Пользовательский ввод: все экспандеры разрешены. */
+    /** Пользовательский ввод без стриминга. */
     public static String tryExpandContext(String input) throws IOException {
-        return tryExpandContext(input, false);
+        return tryExpandContext(input, false, null);
+    }
+
+    /** С проверкой fromLlm, без стриминга. */
+    public static String tryExpandContext(String input, boolean fromLlm) throws IOException {
+        return tryExpandContext(input, fromLlm, null);
     }
 
     /**
-     * @param fromLlm true — вызов из [FETCH]-директивы (проверяется allowedForLlm);
-     *                false — прямой ввод пользователя.
+     * Полная форма.
+     * @param sink команда, в которую visible-экспандеры (exec:, show:) будут
+     *             писать по мере поступления контента. Может быть null.
      */
-    public static String tryExpandContext(String input, boolean fromLlm) throws IOException {
+    public static String tryExpandContext(String input, boolean fromLlm,
+                                          CommandExecutor.OutputCallback sink) throws IOException {
         if (input == null) return null;
         String trimmed = input.trim();
         if (trimmed.isEmpty()) return null;
@@ -97,8 +107,30 @@ public final class CommandRouter {
                     throw new IOException("directive not allowed for LLM: " + trimmed
                             + " (check config.json)");
                 }
-                return e.expand(trimmed);
+                return e.expandAndDisplay(trimmed, sink);
             }
+        }
+        return null;
+    }
+
+    /** true, если ввод — visible-экспандер (нужен SSE-поток для стриминга). */
+    public static boolean isVisibleExpander(String input) {
+        if (input == null) return false;
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) return false;
+        for (ContextExpander e : EXPANDERS) {
+            if (e.matches(trimmed)) return e.visibleToUser();
+        }
+        return false;
+    }
+
+    /** Найти подходящий экспандер или null. Используется FetchOrchestrator. */
+    public static ContextExpander findExpanderFor(String input) {
+        if (input == null) return null;
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) return null;
+        for (ContextExpander e : EXPANDERS) {
+            if (e.matches(trimmed)) return e;
         }
         return null;
     }

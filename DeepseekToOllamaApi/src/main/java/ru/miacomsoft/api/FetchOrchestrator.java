@@ -12,9 +12,14 @@ import java.util.function.BooleanSupplier;
  * Оркестратор цикла «ответ LLM → [FETCH] директивы → дозагрузка контекста
  * → повторный ответ LLM».
  *
- * Вызов CommandRouter.tryExpandContext(d.directive(), /* fromLlm * / true)
- * активирует проверку allowedForLlm() — например, exec: запрещена, если
- * allow_llm_exec=false, даже если LLM о ней "знает".
+ * Изменения в части 9.3:
+ *   - добавлен параметр preStarted: true означает, что handler уже вызвал
+ *     sse.startMessage(...) и стримил вывод visible-экспандера (exec:/show:);
+ *     оркестратор в этом случае НЕ вызывает startMessage повторно.
+ *   - при исполнении директив используется tryExpandContext(..., sink=sse::textDelta),
+ *     поэтому [FETCH] exec:/show: стримят в чат в реальном времени.
+ *   - для директив, чей результат уже обёрнут в ===…START/END===, внешняя
+ *     обёртка "=== directive ===" не добавляется (избегаем двойных заголовков).
  */
 public final class FetchOrchestrator {
 
@@ -34,6 +39,7 @@ public final class FetchOrchestrator {
 
     private FetchOrchestrator() {}
 
+    /** Обратная совместимость: preStarted=false. */
     public static Result run(
             JSONArray initialMessages,
             String ollamaModel,
@@ -41,6 +47,18 @@ public final class FetchOrchestrator {
             boolean think,
             SseWriter sse,
             BooleanSupplier isClosed
+    ) {
+        return run(initialMessages, ollamaModel, displayModel, think, sse, isClosed, false);
+    }
+
+    public static Result run(
+            JSONArray initialMessages,
+            String ollamaModel,
+            String displayModel,
+            boolean think,
+            SseWriter sse,
+            BooleanSupplier isClosed,
+            boolean preStarted
     ) {
         AppConfig cfg = AppConfig.current();
         boolean allowFetch = cfg.allowLlmFetch;
@@ -53,7 +71,9 @@ public final class FetchOrchestrator {
             history.put(initialMessages.get(i));
         }
 
-        sse.startMessage(displayModel);
+        if (!preStarted) {
+            sse.startMessage(displayModel);
+        }
 
         final java.util.concurrent.atomic.AtomicBoolean stopHb =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -175,14 +195,24 @@ public final class FetchOrchestrator {
                     sse.textDelta("  ⏳ " + d.directive() + "\n");
 
                     try {
-                        // fromLlm=true — включает проверку allowedForLlm()
-                        String expanded = CommandRouter.tryExpandContext(d.directive(), true);
+                        // fromLlm=true → проверка allowedForLlm();
+                        // sink=sse::textDelta → exec:/show: стримят вывод в чат.
+                        String expanded = CommandRouter.tryExpandContext(
+                                d.directive(), true, sse::textDelta);
                         if (expanded == null) {
                             throw new IOException("unknown directive: " + d.directive());
                         }
                         sse.textDelta("  ✅ Got " + expanded.length() + " chars\n");
-                        refineContent.append("=== ").append(d.directive()).append(" ===\n")
-                                .append(expanded).append("\n\n");
+
+                        // У exec:/show: блок уже оформлен в ===…START/END===;
+                        // для read:/readdir:/curl: тоже (FILE/CURL). Внешняя
+                        // обёртка "=== directive ===" была бы избыточной — пропускаем.
+                        if (expanded.startsWith("===")) {
+                            refineContent.append(expanded).append("\n\n");
+                        } else {
+                            refineContent.append("=== ").append(d.directive()).append(" ===\n")
+                                    .append(expanded).append("\n\n");
+                        }
                         okCount++;
                     } catch (Exception e) {
                         String err = e.getMessage() == null ? e.toString() : e.getMessage();

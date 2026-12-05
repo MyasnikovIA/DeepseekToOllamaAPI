@@ -15,9 +15,8 @@ import java.util.Locale;
 /**
  * POST /v1/chat/completions  (OpenAI-совместимый)
  *
- * В отличие от предыдущей версии, весь стриминг теперь идёт через SseWriter
- * в OpenAI-режиме (setOpenAIMode(true)). Это позволяет переиспользовать
- * FetchOrchestrator без дублирования логики "ответ → fetch → уточнение".
+ * Изменения в части 9.3: аналогично AnthropicMessagesHandler — visible-путь
+ * (exec:/show:) открывает SSE, стримит вывод, потом оркестратор с preStarted=true.
  */
 public final class OpenAIChatHandler {
 
@@ -56,21 +55,22 @@ public final class OpenAIChatHandler {
 
         String lastUserText = getLastUserText(req);
 
-        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ ----------
-        if (lastUserText != null) {
+        // ---------- 1) МОДЕЛЬ ----------
+        ResolvedModel model = resolveRequestedModel(req);
+
+        // ---------- 2) VISIBLE-ПУТЬ ----------
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
+
+        // ---------- 3) НЕВИДИМЫЙ ЭКСПАНДЕР ----------
+        if (!visiblePath && lastUserText != null) {
             try {
-                String expanded = CommandRouter.tryExpandContext(lastUserText);
+                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
                 if (expanded != null) {
                     int nl = lastUserText.indexOf('\n');
                     String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
-
-                    String newContent = query.isEmpty()
-                            ? expanded
-                            : expanded + "\n\n" + query;
-
+                    String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
                     replaceLastUserContent(req, newContent);
                     lastUserText = newContent;
-
                     Log.info(LogSubsystem.MSG, "context expansion: "
                             + expanded.length() + " chars injected into last user message");
                 }
@@ -80,8 +80,8 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // ---------- 2) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
-        if (lastUserText != null) {
+        // ---------- 4) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
+        if (!visiblePath && lastUserText != null) {
             SseWriter.setOpenAIMode(true);
             try {
                 if (CommandRouter.tryExecute(ex, lastUserText)) {
@@ -92,16 +92,8 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // ---------- 3) МОДЕЛЬ ----------
-        ResolvedModel model = resolveRequestedModel(req);
-
-        boolean think = AppConfig.current().think && req.optBoolean("think", false);
-
-        // ---------- 4) СБОРКА messages для Ollama ----------
+        // ---------- 5) СБОРКА messages ДЛЯ OLLAMA ----------
         JSONArray ollamaMessages = new JSONArray();
-
-        // Инъекция [FETCH-PROTOCOL] в system, если allow_llm_fetch=true.
-        // Если у клиента есть system-сообщение, модифицируем именно его.
         boolean systemHandled = false;
         JSONArray src = req.optJSONArray("messages");
         if (src != null) {
@@ -110,17 +102,12 @@ public final class OpenAIChatHandler {
                 if (m == null) continue;
                 String role = m.optString("role", "user");
                 String content = m.optString("content", "");
-
                 if ("system".equals(role) && !systemHandled) {
                     String injected = SystemPrompt.withFetchProtocol(content);
-                    ollamaMessages.put(new JSONObject()
-                            .put("role", "system")
-                            .put("content", injected));
+                    ollamaMessages.put(new JSONObject().put("role", "system").put("content", injected));
                     systemHandled = true;
                 } else {
-                    ollamaMessages.put(new JSONObject()
-                            .put("role", role)
-                            .put("content", content));
+                    ollamaMessages.put(new JSONObject().put("role", role).put("content", content));
                 }
             }
         }
@@ -128,9 +115,7 @@ public final class OpenAIChatHandler {
             String injected = SystemPrompt.withFetchProtocol("");
             if (!injected.isEmpty()) {
                 JSONArray withSystem = new JSONArray();
-                withSystem.put(new JSONObject()
-                        .put("role", "system")
-                        .put("content", injected));
+                withSystem.put(new JSONObject().put("role", "system").put("content", injected));
                 for (int i = 0; i < ollamaMessages.length(); i++) {
                     withSystem.put(ollamaMessages.get(i));
                 }
@@ -138,10 +123,13 @@ public final class OpenAIChatHandler {
             }
         }
 
-        Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
-                + ", think=" + think + ", model=" + model.resolved());
+        boolean think = AppConfig.current().think && req.optBoolean("think", false);
 
-        // ---------- 5) SSE-ответ через оркестратор ----------
+        Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
+                + ", think=" + think + ", model=" + model.resolved()
+                + ", visiblePath=" + visiblePath);
+
+        // ---------- 6) SSE ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -152,13 +140,64 @@ public final class OpenAIChatHandler {
         SseWriter sse = new SseWriter(os);
         SseWriter.setOpenAIMode(true);
         try {
+            if (visiblePath) {
+                sse.startMessage(model.requested());
+                try {
+                    int nl = lastUserText.indexOf('\n');
+                    String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
+
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, sse::textDelta);
+
+                    String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
+                    replaceLastUserContent(req, newContent);
+
+                    // Пересобираем messages с учётом обновлённого последнего user
+                    JSONArray updated = new JSONArray();
+                    boolean sysDone = false;
+                    JSONArray src2 = req.optJSONArray("messages");
+                    if (src2 != null) {
+                        for (int i = 0; i < src2.length(); i++) {
+                            JSONObject m = src2.optJSONObject(i);
+                            if (m == null) continue;
+                            String role = m.optString("role", "user");
+                            String content = m.optString("content", "");
+                            if ("system".equals(role) && !sysDone) {
+                                updated.put(new JSONObject()
+                                        .put("role", "system")
+                                        .put("content", SystemPrompt.withFetchProtocol(content)));
+                                sysDone = true;
+                            } else {
+                                updated.put(new JSONObject().put("role", role).put("content", content));
+                            }
+                        }
+                    }
+                    if (!sysDone) {
+                        String injected = SystemPrompt.withFetchProtocol("");
+                        if (!injected.isEmpty()) {
+                            JSONArray withSys = new JSONArray();
+                            withSys.put(new JSONObject().put("role", "system").put("content", injected));
+                            for (int i = 0; i < updated.length(); i++) withSys.put(updated.get(i));
+                            updated = withSys;
+                        }
+                    }
+                    ollamaMessages = updated;
+
+                    sse.textDelta("\n\n---\n\n");
+                } catch (Exception e) {
+                    Log.error(LogSubsystem.MSG, "visible expander failed: " + e.getMessage());
+                    sse.fail("visible expander failed: " + e.getMessage());
+                    return;
+                }
+            }
+
             FetchOrchestrator.Result res = FetchOrchestrator.run(
                     ollamaMessages,
                     model.resolved(),
                     model.requested(),
                     think,
                     sse,
-                    sse::isClosed);
+                    sse::isClosed,
+                    visiblePath);
             Log.info(LogSubsystem.MSG, "OpenAI orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
                     + ", error=" + (res.error == null ? "<none>" : res.error));
@@ -170,19 +209,13 @@ public final class OpenAIChatHandler {
         }
     }
 
-    // ============================================================
-    //  Подмена последнего user-сообщения
-    // ============================================================
-
     private static void replaceLastUserContent(JSONObject req, String newContent) {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) return;
-
         for (int i = messages.length() - 1; i >= 0; i--) {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
             if (!"user".equals(m.optString("role", ""))) continue;
-
             Object content = m.opt("content");
             if (content instanceof JSONArray parts) {
                 for (int j = 0; j < parts.length(); j++) {
@@ -192,9 +225,7 @@ public final class OpenAIChatHandler {
                         return;
                     }
                 }
-                JSONObject head = new JSONObject();
-                head.put("type", "text");
-                head.put("text", newContent);
+                JSONObject head = new JSONObject().put("type", "text").put("text", newContent);
                 parts.put(0, head);
             } else {
                 m.put("content", newContent);
@@ -203,37 +234,23 @@ public final class OpenAIChatHandler {
         }
     }
 
-    // ============================================================
-    //  resolveRequestedModel / findAutoAlias / getCachedModels / getLastUserText
-    //  (без изменений)
-    // ============================================================
-
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
         String active = RuntimeState.getActiveModel();
-
-        if (requested.isEmpty()) {
-            return new ResolvedModel(active, active);
-        }
-
+        if (requested.isEmpty()) return new ResolvedModel(active, active);
         List<OllamaClient.ModelInfo> installed = getCachedModels();
-
         for (OllamaClient.ModelInfo info : installed) {
             if (info.name.equals(requested)) {
-                if (!requested.equals(active)) {
-                    RuntimeState.setActiveModel(requested);
-                }
+                if (!requested.equals(active)) RuntimeState.setActiveModel(requested);
                 return new ResolvedModel(requested, requested);
             }
         }
-
         String autoAlias = findAutoAlias(requested, installed);
         if (autoAlias != null) {
             RuntimeState.setActiveModel(autoAlias);
             Log.info(LogSubsystem.MSG, "auto-alias: " + requested + " → " + autoAlias);
             return new ResolvedModel(requested, autoAlias);
         }
-
         Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requested
                 + " — falling back to active=" + active);
         return new ResolvedModel(requested, active);
@@ -242,57 +259,45 @@ public final class OpenAIChatHandler {
     private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
         if (installed.isEmpty()) return null;
         String lower = requested.toLowerCase(Locale.ROOT);
-
         List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
-        for (OllamaClient.ModelInfo info : installed) {
-            if (!info.isEmbedding) chatModels.add(info);
-        }
+        for (OllamaClient.ModelInfo info : installed) if (!info.isEmbedding) chatModels.add(info);
         if (chatModels.isEmpty()) return null;
-
         if (lower.contains("coder") || lower.contains("code")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("coder") || n.contains("code")) return info.name;
             }
         }
-
         if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
             OllamaClient.ModelInfo smallest = null;
-            for (OllamaClient.ModelInfo info : chatModels) {
+            for (OllamaClient.ModelInfo info : chatModels)
                 if (smallest == null || info.sizeBytes < smallest.sizeBytes) smallest = info;
-            }
             if (smallest != null) return smallest.name;
         }
-
         if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
             OllamaClient.ModelInfo largest = null;
-            for (OllamaClient.ModelInfo info : chatModels) {
+            for (OllamaClient.ModelInfo info : chatModels)
                 if (largest == null || info.sizeBytes > largest.sizeBytes) largest = info;
-            }
             if (largest != null) return largest.name;
         }
-
         if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("r1") || n.contains("reason")) return info.name;
             }
         }
-
         if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("vl") || n.contains("vision") || n.contains("llava") || n.contains("moondream")) return info.name;
             }
         }
-
         if (lower.contains("gpt") || lower.contains("oss")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("gpt") || n.contains("oss")) return info.name;
             }
         }
-
         return null;
     }
 
@@ -308,7 +313,6 @@ public final class OpenAIChatHandler {
     private static String getLastUserText(JSONObject req) {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) return null;
-
         for (int i = messages.length() - 1; i >= 0; i--) {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;

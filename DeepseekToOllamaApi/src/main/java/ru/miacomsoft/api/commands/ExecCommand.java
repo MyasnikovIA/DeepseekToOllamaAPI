@@ -8,47 +8,33 @@ import java.io.IOException;
 import java.util.Locale;
 
 /**
- * Команда "exec:<cmd>" — выполнить shell-команду неинтерактивно и добавить
- * её вывод в контекст чата для LLM.
+ * Команда "exec:<cmd>" — выполнить shell-команду неинтерактивно, стримить
+ * её вывод в чат и добавить структурированный блок в историю для LLM.
+ *
+ * Режим "dual":
+ *   - пользователь видит живой вывод (по мере поступления);
+ *   - LLM получает структурированный блок === EXEC START/END ===
+ *     с командой, cwd, exit-кодом и полным выводом;
+ *   - в дальнейших ответах LLM опирается на этот блок как на обычную
+ *     историю чата.
  *
  * Отличия от "sh:<cmd>":
- *   - exec: добавляет результат в контекст LLM (как read:/curl:);
- *   - exec: НЕ поддерживает интерактив (пароль, stdin закрыт);
- *   - exec: доступна LLM через [FETCH]-директивы (если allow_llm_exec=true);
- *   - sh: остаётся терминальной командой — вывод виден только пользователю.
+ *   - sh: — терминальная сессия; вывод только пользователю, в LLM НЕ идёт;
+ *   - sh: поддерживает интерактив (sudo, ssh);
+ *   - exec: stdin закрыт, интерактив невозможен.
  *
  * Форма:
  *   exec:ls -la
- *   exec:git log --oneline -n 20
  *   exec:ps aux | grep java
  *   exec:ls -la
  *   Что здесь лежит?           ← follow-up со второй строки
  *
- * Многострочные команды — через обёртку:
- *   exec:bash -c "cd /tmp && ls && rm -f junk.txt"
- *
- * Формат блока в контексте:
- *
- *   === EXEC START ===
- *   command: ls -la
- *   cwd: /home/user/proj
- *   exit: 0
- *   output_size: 1234 bytes
- *   --- output ---
- *   total 48
- *   ...
- *   === EXEC END ===
- *
- * При проблемах добавляются флаги:
- *   flags: TIMEOUT | CANCELLED | TRUNCATED
- *
- * Политика безопасности (см. [FETCH-PROTOCOL] в SystemPrompt): exec:
- * предназначена для read-only, информационных команд. Пользователь
- * может выполнить через exec: любую команду, как и через sh:.
+ * Политика безопасности (см. [FETCH-PROTOCOL]):
+ *   exec: от LLM запрещён, если allow_llm_exec=false.
+ *   exec: от пользователя разрешён всегда.
  */
 public class ExecCommand implements ContextExpander {
 
-    /** Дефолтный таймаут; может быть переопределён системным свойством. */
     private static final long DEFAULT_TIMEOUT_SECONDS =
             Long.getLong("exec.timeoutSec", 30L);
 
@@ -66,28 +52,66 @@ public class ExecCommand implements ContextExpander {
     }
 
     @Override
+    public boolean visibleToUser() {
+        return true;
+    }
+
+    @Override
     public String expand(String input) throws IOException {
-        int colonIdx = input.indexOf(':');
-        String raw = colonIdx >= 0 ? input.substring(colonIdx + 1) : "";
+        return runAndBuild(input, null);
+    }
 
-        // Только первая строка — как у read:/readdir:/curl:.
-        // Всё после '\n' — follow-up вопрос пользователя (обрабатывается handler'ом).
-        int nl = raw.indexOf('\n');
-        String command = (nl >= 0 ? raw.substring(0, nl) : raw).trim();
+    @Override
+    public String expandAndDisplay(String input, CommandExecutor.OutputCallback sink) throws IOException {
+        if (sink == null) return expand(input);
+        return runAndBuild(input, sink);
+    }
 
+    // ============================================================
+    //  Внутренняя логика
+    // ============================================================
+
+    private String runAndBuild(String input, CommandExecutor.OutputCallback sink) throws IOException {
+        String command = extractCommand(input);
         if (command.isEmpty()) {
             throw new IOException("usage: `exec:<shell-command>` "
-                    + "(non-interactive; use `sh:<cmd>` for interactive commands). "
+                    + "(non-interactive; use `sh:<cmd>` for interactive). "
                     + "Example: `exec:ls -la`.");
         }
 
         long timeout = DEFAULT_TIMEOUT_SECONDS;
-        CommandExecutor.CaptureResult res = CommandExecutor.executeCapture(command, timeout);
+
+        if (sink != null) {
+            sink.onOutput("$ " + command + "\n");
+        }
+
+        CommandExecutor.CaptureResult res = CommandExecutor.executeCapture(command, timeout, sink);
+
+        if (sink != null) {
+            if (!res.output.endsWith("\n")) sink.onOutput("\n");
+            if (res.exitCode != 0) {
+                sink.onOutput("(exit: " + res.exitCode
+                        + (res.timedOut ? ", TIMEOUT" : "")
+                        + (res.cancelled ? ", CANCELLED" : "")
+                        + ")\n");
+            }
+        }
 
         if (res.cancelled) {
             throw new IOException("exec cancelled by /cancel (command: " + command + ")");
         }
 
+        return buildBlock(command, res);
+    }
+
+    private String extractCommand(String input) {
+        int colonIdx = input.indexOf(':');
+        String raw = colonIdx >= 0 ? input.substring(colonIdx + 1) : "";
+        int nl = raw.indexOf('\n');
+        return (nl >= 0 ? raw.substring(0, nl) : raw).trim();
+    }
+
+    private String buildBlock(String command, CommandExecutor.CaptureResult res) {
         String cwd = RuntimeState.getWorkingDirectory();
 
         StringBuilder sb = new StringBuilder();
@@ -118,9 +142,8 @@ public class ExecCommand implements ContextExpander {
 
         if (res.exitCode != 0) {
             sb.append("\nnote: exit=").append(res.exitCode)
-                    .append(" — inspect the output above; the command did not succeed.\n");
+                    .append(" — the command did not succeed; inspect the output above.\n");
         }
-
         return sb.toString();
     }
 
@@ -131,11 +154,9 @@ public class ExecCommand implements ContextExpander {
 
     @Override
     public String getDescription() {
-        return "Run a shell command non-interactively and inject its output into the chat "
-                + "context for the LLM. Same isolation as `sh:` (uses the proxy's "
-                + "working directory), but stdin is closed, so interactive commands "
-                + "(`sudo`, `ssh`, `vi`) fail. Use `sh:<cmd>` for interactive sessions. "
-                + "The LLM may call this via `[FETCH] exec:…` only when "
-                + "`allow_llm_exec=true` in config.json.";
+        return "Run a shell command non-interactively. Output streams to the chat in real time "
+                + "and is recorded into the LLM history as an `=== EXEC START/END ===` block. "
+                + "stdin is closed (`sudo`, `ssh`, `vi` will fail — use `sh:<cmd>` for interactive). "
+                + "LLM may call this via `[FETCH] exec:…` only when `allow_llm_exec=true`.";
     }
 }
