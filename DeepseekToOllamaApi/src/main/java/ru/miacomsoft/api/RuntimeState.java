@@ -7,7 +7,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Хранилище состояния времени выполнения.
  * Позволяет менять активную модель и режим эмбеддингов "на лету",
- * а также хранить пользовательские макросы (см. MacroCommand).
+ * хранить макросы (см. MacroCommand), текущий рабочий каталог (cd:)
+ * и каталог последнего успешно прочитанного файла (read:@).
  */
 public final class RuntimeState {
 
@@ -15,6 +16,12 @@ public final class RuntimeState {
     private static volatile boolean embeddingMode = false;
 
     private static final Map<String, String> macros = new ConcurrentHashMap<>();
+
+    /** Текущий рабочий каталог для sh:/cd:/read:/readdir:. */
+    private static volatile String workingDirectory = System.getProperty("user.dir", ".");
+
+    /** Каталог последнего успешно прочитанного файла — база для read:@. */
+    private static volatile String lastReadDirectory = null;
 
     private RuntimeState() {}
 
@@ -42,6 +49,36 @@ public final class RuntimeState {
 
             Log.info(LogSubsystem.RUNTIME, "Active model: " + activeModel
                     + " (Embedding Mode: " + embeddingMode + ")");
+        }
+    }
+
+    // ============================================================
+    //  Рабочий каталог
+    // ============================================================
+
+    public static String getWorkingDirectory() {
+        return workingDirectory;
+    }
+
+    public static void setWorkingDirectory(String dir) {
+        if (dir != null && !dir.isBlank()) {
+            workingDirectory = dir;
+            Log.info(LogSubsystem.RUNTIME, "Working directory: " + workingDirectory);
+        }
+    }
+
+    // ============================================================
+    //  Каталог последнего прочитанного файла (для read:@)
+    // ============================================================
+
+    public static String getLastReadDirectory() {
+        return lastReadDirectory;
+    }
+
+    public static void setLastReadDirectory(String dir) {
+        if (dir != null && !dir.isBlank()) {
+            lastReadDirectory = dir;
+            Log.info(LogSubsystem.RUNTIME, "Last read directory: " + lastReadDirectory);
         }
     }
 

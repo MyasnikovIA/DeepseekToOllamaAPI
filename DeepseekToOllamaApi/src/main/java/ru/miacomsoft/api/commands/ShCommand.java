@@ -7,10 +7,13 @@ import ru.miacomsoft.api.SseWriter;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Locale;
 
 /**
- * Команда "sh: <cmd>" / "cmd: <cmd>" — выполнение консольной команды.
- * "sh: kill" / "sh: stop" — принудительная остановка текущей команды.
+ * Команда "sh:<cmd>" / "cmd:<cmd>" — выполнение консольной команды.
+ *
+ *   Пробел после ':' НЕ обязателен: "sh:ls -la" == "sh: ls -la".
+ *   "sh: kill" / "sh: stop" — принудительная остановка текущей команды.
  */
 public class ShCommand implements Command {
 
@@ -18,14 +21,20 @@ public class ShCommand implements Command {
 
     @Override
     public boolean matches(String input) {
-        String lower = input.toLowerCase();
+        String lower = input.toLowerCase(Locale.ROOT);
         return lower.startsWith("sh:") || lower.startsWith("cmd:");
     }
 
     @Override
     public void execute(HttpExchange ex, String input) throws IOException {
-        // Отрезаем префикс "sh:" или "cmd:" (ровно 4 символа)
-        String command = input.substring(4).trim();
+        String lower = input.toLowerCase(Locale.ROOT);
+
+        // ВАЖНО: "sh:" — 3 символа, "cmd:" — 4. Раньше всегда резали 4,
+        // из-за чего "sh:ls" превращалось в "s".
+        int prefixLen = lower.startsWith("cmd:") ? 4 : 3;
+        String command = input.length() > prefixLen
+                ? input.substring(prefixLen).trim()
+                : "";
 
         if (command.equalsIgnoreCase("kill") || command.equalsIgnoreCase("stop")) {
             CommandExecutor.killCurrent();
@@ -47,6 +56,8 @@ public class ShCommand implements Command {
 
             if (command.equalsIgnoreCase("kill") || command.equalsIgnoreCase("stop")) {
                 sse.textDelta("```text\n[Previous process killed]\n```");
+            } else if (command.isEmpty()) {
+                sse.textDelta("```text\n[empty command]\n```");
             } else {
                 sse.textDelta("```bash\n");
                 CommandExecutor.execute(command, CMD_TIMEOUT_SECONDS, sse::textDelta, sse::isClosed);
@@ -61,12 +72,13 @@ public class ShCommand implements Command {
 
     @Override
     public String getName() {
-        return "sh: <cmd> / cmd: <cmd>";
+        return "sh:<cmd> / cmd:<cmd>";
     }
 
     @Override
     public String getDescription() {
-        return "Execute a system command (e.g., `sh: ls -la`). "
-                + "Use `sh: kill` / `sh: stop` to force stop the currently running command.";
+        return "Execute a system command (e.g., `sh:ls -la`). "
+                + "Use `sh:kill` / `sh:stop` to force stop the currently running command. "
+                + "Runs in the current working directory (see `cd:`).";
     }
 }

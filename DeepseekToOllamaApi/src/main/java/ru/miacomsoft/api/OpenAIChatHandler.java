@@ -25,7 +25,7 @@ public final class OpenAIChatHandler {
 
     private record ResolvedModel(String requested, String resolved) {}
 
-    public static void handle(HttpExchange ex) throws IOException { // <--- ОБЯЗАТЕЛЬНО throws IOException
+    public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
         if (!Http.gate(ex)) return;
         if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -50,6 +50,32 @@ public final class OpenAIChatHandler {
         }
 
         String lastUserText = getLastUserText(req);
+
+        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ (read:/readdir:) ----------
+        if (lastUserText != null) {
+            try {
+                String expanded = CommandRouter.tryExpandContext(lastUserText);
+                if (expanded != null) {
+                    int nl = lastUserText.indexOf('\n');
+                    String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
+
+                    String newContent = query.isEmpty()
+                            ? expanded
+                            : expanded + "\n\n" + query;
+
+                    replaceLastUserContent(req, newContent);
+                    lastUserText = newContent;
+
+                    Log.info(LogSubsystem.MSG, "context expansion: "
+                            + expanded.length() + " chars injected into last user message");
+                }
+            } catch (IOException e) {
+                Http.writeError(ex, 400, "context expansion failed: " + e.getMessage());
+                return;
+            }
+        }
+
+        // ---------- 2) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
         if (lastUserText != null) {
             SseWriter.setOpenAIMode(true);
             try {
@@ -61,6 +87,7 @@ public final class OpenAIChatHandler {
             }
         }
 
+        // ---------- 3) ОБЫЧНЫЙ ЧАТ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
         boolean think = AppConfig.current().think && req.optBoolean("think", false);
@@ -163,6 +190,43 @@ public final class OpenAIChatHandler {
             sendError(os, lock, closed, "send failed: " + e.getMessage());
         }
     }
+
+    // ============================================================
+    //  Подмена последнего user-сообщения (для read:/readdir:)
+    // ============================================================
+
+    private static void replaceLastUserContent(JSONObject req, String newContent) {
+        JSONArray messages = req.optJSONArray("messages");
+        if (messages == null) return;
+
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject m = messages.optJSONObject(i);
+            if (m == null) continue;
+            if (!"user".equals(m.optString("role", ""))) continue;
+
+            Object content = m.opt("content");
+            if (content instanceof JSONArray parts) {
+                for (int j = 0; j < parts.length(); j++) {
+                    JSONObject p = parts.optJSONObject(j);
+                    if (p != null && "text".equals(p.optString("type", ""))) {
+                        p.put("text", newContent);
+                        return;
+                    }
+                }
+                JSONObject head = new JSONObject();
+                head.put("type", "text");
+                head.put("text", newContent);
+                parts.put(0, head);
+            } else {
+                m.put("content", newContent);
+            }
+            return;
+        }
+    }
+
+    // ============================================================
+    //  Остальные методы без изменений
+    // ============================================================
 
     private static void sendChunk(OutputStream os, Object lock, boolean[] closed, String id, long created, String model, String content, String finishReason) {
         synchronized (lock) {

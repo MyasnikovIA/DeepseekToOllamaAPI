@@ -18,22 +18,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * POST /anthropic/v1/messages
- *
- * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
- *
- * Автоматический подбор модели (Auto-Alias):
- *   Если клиент присылает имя модели, которого нет в Ollama, proxy пытается
- *   подобрать подходящую модель из установленных на основе эвристик:
- *     - "coder" / "code"             -> модель с "coder" / "code"
- *     - "flash" / "lite" / "fast"    -> самая маленькая модель
- *     - "pro" / "max" / "large"      -> самая большая модель
- *     - "r1" / "reason"              -> модель с "r1" / "reason"
- *     - "vl" / "vision" / "image"    -> модель с "vl" / "vision"
- *     - "gpt" / "oss"                -> модель с "gpt" / "oss"
- *   Если ничего не подошло — fallback на RuntimeState.getActiveModel().
- */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -45,14 +29,12 @@ public final class AnthropicMessagesHandler {
     private static final int MAX_PROMPT_CHARS          = 6000;
     private static final int MIN_KEEP_MESSAGES         = 4;
 
-    /** Кэш списка моделей Ollama с TTL 5 сек. */
     private static final long MODEL_CACHE_TTL_MS = 5_000L;
     private static volatile long modelCacheExpiresAt = 0L;
     private static volatile List<OllamaClient.ModelInfo> modelCache = Collections.emptyList();
 
     private AnthropicMessagesHandler() {}
 
-    /** Пара "запрошено клиентом" / "реально используется в Ollama". */
     private record ResolvedModel(String requested, String resolved) {}
 
     public static void handle(HttpExchange ex) throws IOException {
@@ -79,22 +61,48 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1) ПЕРЕХВАТ КОМАНД ----------
         String lastUserText = getLastUserText(req);
-        if (CommandRouter.tryExecute(ex, lastUserText)) {
+
+        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ (read:/readdir:) ----------
+        if (lastUserText != null) {
+            try {
+                String expanded = CommandRouter.tryExpandContext(lastUserText);
+                if (expanded != null) {
+                    // Запрос пользователя — со второй строки (если есть).
+                    int nl = lastUserText.indexOf('\n');
+                    String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
+
+                    String newContent = query.isEmpty()
+                            ? expanded
+                            : expanded + "\n\n" + query;
+
+                    replaceLastUserContent(req, newContent);
+                    lastUserText = newContent;
+
+                    Log.info(LogSubsystem.MSG, "context expansion: "
+                            + (expanded.length()) + " chars injected into last user message");
+                }
+            } catch (IOException e) {
+                Http.writeError(ex, 400, "context expansion failed: " + e.getMessage());
+                return;
+            }
+        }
+
+        // ---------- 2) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
+        if (lastUserText != null && CommandRouter.tryExecute(ex, lastUserText)) {
             return;
         }
 
-        // ---------- 2) РАЗРЕШЕНИЕ МОДЕЛИ ----------
+        // ---------- 3) РАЗРЕШЕНИЕ МОДЕЛИ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
-        // ---------- 3) ПРОВЕРКА НА РЕЖИМ ЭМБЕДДИНГОВ ----------
+        // ---------- 4) РЕЖИМ ЭМБЕДДИНГОВ ----------
         if (isEmbeddingModel(model.resolved()) && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, model, lastUserText);
             return;
         }
 
-        // ---------- 4) ОБЫЧНЫЙ ЧАТ ----------
+        // ---------- 5) ОБЫЧНЫЙ ЧАТ ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
         if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
@@ -134,7 +142,6 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
-        // Запускаем фоновый поток для SSE-пингов (защита от таймаута клиента)
         AtomicBoolean firstChunkReceived = new AtomicBoolean(false);
         Thread heartbeat = new Thread(() -> {
             try {
@@ -175,7 +182,6 @@ public final class AnthropicMessagesHandler {
                             String thinkingText = msg.optString("thinking", "");
                             String content = msg.optString("content", "");
 
-                            // Останавливаем пинги при получении первого осмысленного токена
                             if (!thinkingText.isEmpty() || !content.isEmpty()) {
                                 firstChunkReceived.set(true);
                             }
@@ -221,9 +227,50 @@ public final class AnthropicMessagesHandler {
         }
     }
 
+    // ============================================================
+    //  Подмена последнего user-сообщения (для read:/readdir:)
+    // ============================================================
+
     /**
-     * Определяет пару (requested, resolved).
+     * Заменяет content последнего user-сообщения на newContent.
+     * - Если content был строкой → подменяет.
+     * - Если content был массивом частей → вставляет text-часть в начало,
+     *   оставляя нетронутыми image/document-части.
      */
+    private static void replaceLastUserContent(JSONObject req, String newContent) {
+        JSONArray messages = req.optJSONArray("messages");
+        if (messages == null) return;
+
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject m = messages.optJSONObject(i);
+            if (m == null) continue;
+            if (!"user".equals(m.optString("role", ""))) continue;
+
+            Object content = m.opt("content");
+            if (content instanceof JSONArray parts) {
+                // Найти первую text-часть и заменить её. Если нет — вставить в начало.
+                for (int j = 0; j < parts.length(); j++) {
+                    JSONObject p = parts.optJSONObject(j);
+                    if (p != null && "text".equals(p.optString("type", ""))) {
+                        p.put("text", newContent);
+                        return;
+                    }
+                }
+                JSONObject head = new JSONObject();
+                head.put("type", "text");
+                head.put("text", newContent);
+                parts.put(0, head);
+            } else {
+                m.put("content", newContent);
+            }
+            return;
+        }
+    }
+
+    // ============================================================
+    //  Остальные методы без изменений
+    // ============================================================
+
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
         String active = RuntimeState.getActiveModel();
@@ -234,7 +281,6 @@ public final class AnthropicMessagesHandler {
 
         List<OllamaClient.ModelInfo> installed = getCachedModels();
 
-        // 1. Точное совпадение
         for (OllamaClient.ModelInfo info : installed) {
             if (info.name.equals(requested)) {
                 if (!requested.equals(active)) {
@@ -245,7 +291,6 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // 2. Автоматический подбор
         String autoAlias = findAutoAlias(requested, installed);
         if (autoAlias != null) {
             RuntimeState.setActiveModel(autoAlias);
@@ -253,15 +298,11 @@ public final class AnthropicMessagesHandler {
             return new ResolvedModel(requested, autoAlias);
         }
 
-        // 3. Fallback
         Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requested
                 + " — falling back to active=" + active);
         return new ResolvedModel(requested, active);
     }
 
-    /**
-     * Эвристический подбор модели по имени.
-     */
     private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
         if (installed.isEmpty()) return null;
         String lower = requested.toLowerCase(Locale.ROOT);
@@ -272,7 +313,6 @@ public final class AnthropicMessagesHandler {
         }
         if (chatModels.isEmpty()) return null;
 
-        // 1. Coder
         if (lower.contains("coder") || lower.contains("code")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
@@ -280,7 +320,6 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // 2. Flash / Lite / Fast -> самая маленькая
         if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
             OllamaClient.ModelInfo smallest = null;
             for (OllamaClient.ModelInfo info : chatModels) {
@@ -289,7 +328,6 @@ public final class AnthropicMessagesHandler {
             if (smallest != null) return smallest.name;
         }
 
-        // 3. Pro / Max / Large -> самая большая
         if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
             OllamaClient.ModelInfo largest = null;
             for (OllamaClient.ModelInfo info : chatModels) {
@@ -298,7 +336,6 @@ public final class AnthropicMessagesHandler {
             if (largest != null) return largest.name;
         }
 
-        // 4. R1 / Reason
         if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
@@ -306,7 +343,6 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // 5. Vision / VL
         if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
@@ -314,7 +350,6 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // 6. GPT / OSS
         if (lower.contains("gpt") || lower.contains("oss")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
@@ -343,10 +378,6 @@ public final class AnthropicMessagesHandler {
     private static String toAnthropicStopReason(String ollamaReason) {
         return "length".equals(ollamaReason) ? "max_tokens" : "end_turn";
     }
-
-    // ============================================================
-    //  Режим эмбеддингов
-    // ============================================================
 
     private static void handleEmbedding(HttpExchange ex, ResolvedModel model, String text) throws IOException {
         Log.info(LogSubsystem.EMBED, "Generating vector for text length=" + text.length()
@@ -385,10 +416,6 @@ public final class AnthropicMessagesHandler {
             sse.fail("Embedding error: " + e.getMessage());
         }
     }
-
-    // ============================================================
-    //  Вспомогательные методы
-    // ============================================================
 
     private static String getLastUserText(JSONObject req) {
         JSONArray messages = req.optJSONArray("messages");
@@ -558,7 +585,7 @@ public final class AnthropicMessagesHandler {
 
                 out.ollamaMessages.put(um);
 
-            } else { // assistant
+            } else {
                 String text = extractAssistantText(m);
                 if (text.isEmpty()) text = "[no text]";
                 if (text.length() > MAX_ASSISTANT_CHARS) {

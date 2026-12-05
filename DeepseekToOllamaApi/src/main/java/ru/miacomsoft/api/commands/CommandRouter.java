@@ -1,31 +1,33 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
+import ru.miacomsoft.api.CommandExecutor;
+import ru.miacomsoft.api.Http;
+import ru.miacomsoft.api.SseWriter;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.List;
+import java.util.Locale;
 
-/**
- * Центральный реестр команд и точка перехвата.
- *
- * Чтобы добавить новую команду:
- *   1) реализуйте {@link Command};
- *   2) добавьте её экземпляр в {@link #COMMANDS}.
- *
- * HelpCommand увидит новую команду автоматически — таблица помощи
- * генерируется из {@link #getCommands()}.
- */
 public final class CommandRouter {
 
     private static final List<Command> COMMANDS = List.of(
             new HelpCommand(),
             new ShCommand(),
+            new CdCommand(),
+            new ShutdownCommand(),
             new UrlCommand(),
             new ModelCommand(),
             new FileCommand(),
             new SysCommand(),
             new MacroCommand(),
-            new LogCommand()        // ← новое
+            new LogCommand()
+    );
+
+    private static final List<ContextExpander> EXPANDERS = List.of(
+            new ReadCommand(),
+            new ReadDirCommand()
     );
 
     private CommandRouter() {}
@@ -34,6 +36,24 @@ public final class CommandRouter {
         if (lastUserText == null) return false;
         String trimmed = lastUserText.trim();
         if (trimmed.isEmpty()) return false;
+
+        // 1. Pending session (sudo password / shell)
+        if (CommandExecutor.hasPendingSession()) {
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            boolean cancel = lower.equals("/cancel")
+                    || lower.equals("sh:kill") || lower.equals("sh:stop")
+                    || lower.equals("cmd:kill") || lower.equals("cmd:stop");
+            if (cancel) {
+                CommandExecutor.killCurrent();
+                respondWithText(ex, "✅ Pending process killed.\n");
+            } else {
+                // /exit обрабатывается внутри resumeWithInput в shell-режиме.
+                executePendingInput(ex, trimmed);
+            }
+            return true;
+        }
+
+        // 2. Regular commands
         for (Command cmd : COMMANDS) {
             if (cmd.matches(trimmed)) {
                 cmd.execute(ex, trimmed);
@@ -43,7 +63,59 @@ public final class CommandRouter {
         return false;
     }
 
-    public static List<Command> getCommands() {
-        return COMMANDS;
+    public static String tryExpandContext(String input) throws IOException {
+        if (input == null) return null;
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) return null;
+        for (ContextExpander e : EXPANDERS) {
+            if (e.matches(trimmed)) {
+                return e.expand(trimmed);
+            }
+        }
+        return null;
+    }
+
+    public static List<Command> getCommands() { return COMMANDS; }
+    public static List<ContextExpander> getExpanders() { return EXPANDERS; }
+
+    private static void executePendingInput(HttpExchange ex, String input) throws IOException {
+        Http.setCors(ex);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            sse.startMessage("terminal");
+            sse.textDelta("```bash\n");
+            CommandExecutor.resumeWithInput(input, sse::textDelta, sse::isClosed);
+            sse.textDelta("\n```");
+            sse.finish("end_turn");
+        } catch (Exception e) {
+            sse.fail("input failed: " + e.getMessage());
+        }
+    }
+
+    private static void respondWithText(HttpExchange ex, String text) throws IOException {
+        Http.setCors(ex);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+        try {
+            sse.startMessage("system");
+            sse.textDelta(text);
+            sse.finish("end_turn");
+        } catch (Exception e) {
+            sse.fail("router error: " + e.getMessage());
+        }
     }
 }
