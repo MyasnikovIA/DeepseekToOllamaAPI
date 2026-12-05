@@ -22,10 +22,11 @@ import java.util.regex.Pattern;
  * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
  *
  * ПОДДЕРЖКА КОМАНД:
+ *   - "help"         — список всех доступных команд.
  *   - "sh:" / "cmd:" — выполнение консольной команды.
  *   - "sh: kill"     — принудительная остановка текущей запущенной команды.
  *   - "url:"         — загрузка контента по ссылке.
- *   - "model: list"  — список установленных моделей (с размерами и возможностями).
+ *   - "model: list"  — список установленных моделей.
  *   - "model: <имя>" — переключение активной модели.
  */
 public final class AnthropicMessagesHandler {
@@ -72,6 +73,10 @@ public final class AnthropicMessagesHandler {
             String trimmed = lastUserText.trim();
             String lower = trimmed.toLowerCase();
 
+            if (lower.equals("help") || lower.equals("help:") || lower.startsWith("help ")) {
+                handleHelpCommand(ex);
+                return;
+            }
             if (lower.startsWith("sh:") || lower.startsWith("cmd:")) {
                 handleSystemCommand(ex, trimmed.substring(4).trim());
                 return;
@@ -91,7 +96,7 @@ public final class AnthropicMessagesHandler {
 
         if (RuntimeState.isEmbeddingMode() && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, modelName, lastUserText);
-            return; // Текст ушел в эмбеддинги, не идем в чат
+            return;
         }
 
         // ---------- 3) ОБЫЧНЫЙ ЧАТ ----------
@@ -172,6 +177,49 @@ public final class AnthropicMessagesHandler {
             });
         } catch (Exception e) {
             fail(sse, "send to ollama failed: " + e.getMessage());
+        }
+    }
+
+    // ============================================================
+    //  Логика команды help
+    // ============================================================
+
+    private static void handleHelpCommand(HttpExchange ex) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            JSONObject startMsg = new JSONObject();
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            startMsg.put("model", "system");
+            startMsg.put("usage", zeroUsage());
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
+
+            String helpText = """
+                    ### Available Commands
+
+                    | Command | Description |
+                    |---|---|
+                    | `help` | Show this help message |
+                    | `sh: <cmd>` / `cmd: <cmd>` | Execute a system command (e.g., `sh: ls -la`). |
+                    | `sh: kill` / `sh: stop` | Force stop the currently running system command. |
+                    | `url: <link>` | Fetch content from a URL. Text is extracted, images are passed to vision models. |
+                    | `model: list` | List available Ollama models, their sizes, and capabilities. |
+                    | `model: <name>` | Switch the active model for all sessions (resets on server restart). |
+
+                    **Note:** In Embedding mode (when a model like `nomic-embed-text` is active), any text sent will be converted to a vector of numbers.
+                    """;
+
+            sse.textDelta(helpText);
+            finish(sse, "end_turn");
+        } catch (Exception e) {
+            fail(sse, "Help command failed: " + e.getMessage());
         }
     }
 
@@ -257,7 +305,6 @@ public final class AnthropicMessagesHandler {
                     for (OllamaClient.ModelInfo m : installed) {
                         String sizeStr = formatSize(m.sizeBytes);
 
-                        // Определяем возможности
                         List<String> caps = new ArrayList<>();
                         String lower = m.name.toLowerCase();
                         if (m.isEmbedding) {
@@ -280,7 +327,6 @@ public final class AnthropicMessagesHandler {
                 boolean found = installed.stream().anyMatch(m -> m.name.equals(newModel));
 
                 if (found) {
-                    // Если в имени модели есть embed/bert, включаем режим
                     boolean forceEmb = newModel.toLowerCase().contains("embed") || newModel.toLowerCase().contains("bert");
                     RuntimeState.setActiveModel(newModel, forceEmb);
                     sse.textDelta("✅ Model successfully changed to: `" + newModel + "`" +
