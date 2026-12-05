@@ -1,17 +1,20 @@
 package ru.miacomsoft.api;
 
 /**
- * Системный промпт с блоком [FETCH-PROTOCOL], объясняющим LLM:
- *   - 5 типов директив;
- *   - разницу "в хранилище" (read:/readdir:/curl:) vs "в диалог" (exec:/show:);
- *   - когда какой пользоваться;
- *   - правила путей.
+ * Системный промпт с блоком [FETCH-PROTOCOL].
  *
- * exec:-секция и show:-секция включаются только при allow_llm_exec=true.
+ * Часть 10.1: добавлен OS-блок — явное описание, на какой ОС работает прокси
+ * и какие команды использовать в exec:. LLM часто путала Unix-пути (/c/, /home/)
+ * с Windows-путями (C:\...) и получала exit=1. Теперь промпт явно говорит,
+ * что `cd /c/…` на Windows не работает.
  */
 public final class SystemPrompt {
 
     public static final String FETCH_PROTOCOL_MARKER = "[FETCH-PROTOCOL]";
+
+    // ============================================================
+    //  Заголовок и категории директив
+    // ============================================================
 
     private static final String HEADER = String.join("\n",
             "[FETCH-PROTOCOL]",
@@ -47,12 +50,70 @@ public final class SystemPrompt {
             "",
             "   IMPORTANT about exec: it runs on the machine hosting this proxy with the",
             "   privileges of the proxy process. Use it for read-only, informational",
-            "   commands only (`ls -la`, `cat file`, `ps aux`, `git log`, `ss -tlnp`,",
-            "   `systemctl status nginx`). Do NOT use exec: to modify files, restart",
-            "   services, install packages, or run destructive commands unless the human",
-            "   user explicitly asked you to. exec: is NON-INTERACTIVE — stdin is closed,",
-            "   so sudo/ssh/editors will fail. For interactive commands, the human user",
-            "   must run them manually with `sh:<cmd>`.");
+            "   commands only. exec: is NON-INTERACTIVE — stdin is closed, so sudo/ssh/",
+            "   editors will fail. For interactive commands, the human user must run",
+            "   them manually with `sh:<cmd>`.");
+
+    // ============================================================
+    //  OS-блок — генерируется динамически
+    // ============================================================
+
+    /**
+     * Возвращает текстовое описание ОС и правил работы с ней.
+     * Это критично для LLM: без явного «ты на Windows» модель галлюцинирует
+     * Unix-синтаксис (`cd /c/`, `/home/`, `ls` вместо `dir`).
+     */
+    static String osBlock() {
+        String os = System.getProperty("os.name", "").toLowerCase();
+        String osName = System.getProperty("os.name", "?");
+        String osVersion = System.getProperty("os.version", "?");
+        String osArch = System.getProperty("os.arch", "?");
+        String wd = RuntimeState.getWorkingDirectory();
+        if (wd == null) wd = "?";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("\nSHELL ENVIRONMENT (for exec:)\n");
+        sb.append("  OS: ").append(osName).append(" ").append(osVersion)
+                .append(" (").append(osArch).append(")\n");
+        sb.append("  Working directory: ").append(wd).append("\n");
+
+        if (os.contains("win")) {
+            sb.append("  Shell: cmd.exe (Windows command prompt)\n");
+            sb.append("  USE Windows commands:\n");
+            sb.append("    • list dir:    dir            (NOT `ls`)\n");
+            sb.append("    • read file:   type file.txt  (NOT `cat`)\n");
+            sb.append("    • change dir:  cd C:\\path    or  cd /d C:\\path\n");
+            sb.append("    • find file:   where java     (NOT `which`)\n");
+            sb.append("    • env vars:    set            (NOT `env`)\n");
+            sb.append("    • processes:   tasklist       (NOT `ps`)\n");
+            sb.append("    • path sep:    backslash `\\`; forward `/` also works (C:/path)\n");
+            sb.append("  DO NOT USE Unix-style paths:\n");
+            sb.append("    ✗  cd /c/…        (this is Git-Bash/MSYS2 syntax, NOT cmd.exe)\n");
+            sb.append("    ✗  cd /home/…     (no such directory on Windows)\n");
+            sb.append("    ✗  ls, cat, grep  (use `dir`, `type`, `findstr`)\n");
+            sb.append("  Root of drive C: is `C:\\`, `C:/`, or just `/` when C: is the current drive.\n");
+            sb.append("  Correct examples for C:\\ root:\n");
+            sb.append("    ✓  exec:cd C:\\ && dir\n");
+            sb.append("    ✓  exec:dir C:\\\n");
+            sb.append("    ✓  exec:cd / && dir\n");
+            sb.append("    ✓  exec:dir C:\\Users\n");
+            sb.append("  Cyrillic / national text in `dir`/`type` output may be displayed\n");
+            sb.append("  in the OS codepage — that is normal, treat it as human-readable text.\n");
+        } else if (os.contains("mac")) {
+            sb.append("  Shell: /bin/sh (bash/zsh compatible)\n");
+            sb.append("  USE Unix commands: ls, cat, cd /path, which, env, ps, grep, find.\n");
+            sb.append("  Path separator: `/`. Root: `/`. Home: `~` or `/Users/<name>`.\n");
+        } else {
+            sb.append("  Shell: /bin/sh (bash compatible)\n");
+            sb.append("  USE Unix commands: ls, cat, cd /path, which, env, ps, grep, find.\n");
+            sb.append("  Path separator: `/`. Root: `/`. Home: `~` or `/home/<name>`.\n");
+        }
+        return sb.toString();
+    }
+
+    // ============================================================
+    //  Пути и примеры
+    // ============================================================
 
     private static final String PATHS = String.join("\n",
             "",
@@ -74,7 +135,8 @@ public final class SystemPrompt {
             "",
             "  # You need to know what is actually listening on the server, and want the",
             "  # user to see the result as well:",
-            "  [FETCH] exec:ss -tlnp",
+            "  [FETCH] exec:ss -tlnp              (Linux)",
+            "  [FETCH] exec:netstat -ano          (Windows)",
             "",
             "  # The user asked \"show me that config file\" — display it explicitly:",
             "  [FETCH] show:@../config/settings.xml",
@@ -110,8 +172,7 @@ public final class SystemPrompt {
         protocol.append(HEADER);
         if (cfg.allowLlmExec) {
             protocol.append("\n").append(EXEC_SECTION);
-        } else {
-            // Без exec:/show: — LLM не знает про них; даже если выдаст — отклонятся.
+            protocol.append("\n").append(osBlock());
         }
         protocol.append("\n").append(PATHS);
         protocol.append("\n").append(EXAMPLES);

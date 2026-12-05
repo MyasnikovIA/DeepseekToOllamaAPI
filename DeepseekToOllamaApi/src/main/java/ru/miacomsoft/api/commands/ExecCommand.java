@@ -74,15 +74,13 @@ public class ExecCommand implements ContextExpander {
     private String runAndBuild(String input, CommandExecutor.OutputCallback sink) throws IOException {
         String command = extractCommand(input);
         if (command.isEmpty()) {
-            throw new IOException("usage: `exec:<shell-command>` "
-                    + "(non-interactive; use `sh:<cmd>` for interactive). "
-                    + "Example: `exec:ls -la`.");
+            throw new IOException("usage: `exec:<shell-command>` ...");
         }
 
         long timeout = DEFAULT_TIMEOUT_SECONDS;
 
         if (sink != null) {
-            sink.onOutput("$ " + command + "\n");
+            sink.onOutput("```bash\n$ " + command + "\n");
         }
 
         CommandExecutor.CaptureResult res = CommandExecutor.executeCapture(command, timeout, sink);
@@ -92,15 +90,14 @@ public class ExecCommand implements ContextExpander {
             if (res.exitCode != 0) {
                 sink.onOutput("(exit: " + res.exitCode
                         + (res.timedOut ? ", TIMEOUT" : "")
-                        + (res.cancelled ? ", CANCELLED" : "")
-                        + ")\n");
+                        + (res.cancelled ? ", CANCELLED" : "") + ")\n");
             }
+            sink.onOutput("```\n");
         }
 
         if (res.cancelled) {
             throw new IOException("exec cancelled by /cancel (command: " + command + ")");
         }
-
         return buildBlock(command, res);
     }
 

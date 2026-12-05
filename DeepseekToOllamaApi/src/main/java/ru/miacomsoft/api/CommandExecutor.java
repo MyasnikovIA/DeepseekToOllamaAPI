@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class CommandExecutor {
@@ -55,6 +56,13 @@ public class CommandExecutor {
     private static final long PENDING_TTL_MS = 5L * 60L * 1000L;
     private static final int MAX_CAPTURE_CHARS = 1_000_000;
 
+    /**
+     * Кодировка консольного вывода на Windows, определённая один раз через `chcp`.
+     * Для русской Windows обычно cp866 (OEM) или cp1251 (ANSI). Если пользователь
+     * переключил консоль на UTF-8 (chcp 65001), будет UTF-8.
+     */
+    private static volatile Charset WINDOWS_CHARSET = null;
+
     private static final class PendingSession {
         Process process;
         Writer stdin;
@@ -68,6 +76,56 @@ public class CommandExecutor {
 
     public static boolean isWindows() {
         return System.getProperty("os.name").toLowerCase().contains("win");
+    }
+
+    /**
+     * Возвращает актуальную charset консольного вывода на Windows.
+     * Кэшируется после первого вызова. На non-Windows — UTF-8.
+     */
+    public static Charset getWindowsCharset() {
+        if (!isWindows()) return StandardCharsets.UTF_8;
+        Charset cs = WINDOWS_CHARSET;
+        if (cs != null) return cs;
+        synchronized (CommandExecutor.class) {
+            if (WINDOWS_CHARSET != null) return WINDOWS_CHARSET;
+
+            Charset detected = null;
+            try {
+                Process p = new ProcessBuilder("cmd.exe", "/c", "chcp")
+                        .redirectErrorStream(true)
+                        .start();
+                byte[] raw = p.getInputStream().readAllBytes();
+                p.waitFor(2, TimeUnit.SECONDS);
+                // chcp пишет в OEM-кодировке, но цифры кодовой страницы — ASCII.
+                // Читаем как ISO-8859-1, чтобы не терять байты.
+                String text = new String(raw, StandardCharsets.ISO_8859_1);
+                Matcher m = Pattern.compile("(\\d{3,5})").matcher(text);
+                if (m.find()) {
+                    String cp = "cp" + m.group(1);
+                    try {
+                        detected = Charset.forName(cp);
+                        Log.info(LogSubsystem.CMD, "Windows console codepage detected: " + cp);
+                    } catch (Exception e) {
+                        Log.warn(LogSubsystem.CMD, "unknown Windows codepage: " + cp);
+                    }
+                }
+            } catch (Exception e) {
+                Log.warn(LogSubsystem.CMD, "chcp probe failed: " + e.getMessage());
+            }
+
+            if (detected == null) {
+                // Fallback: типичные кодировки русской Windows.
+                try { detected = Charset.forName("cp866"); }
+                catch (Exception e) {
+                    try { detected = Charset.forName("cp1251"); }
+                    catch (Exception e2) { detected = StandardCharsets.UTF_8; }
+                }
+                Log.warn(LogSubsystem.CMD, "fallback codepage: " + detected.name());
+            }
+
+            WINDOWS_CHARSET = detected;
+            return detected;
+        }
     }
 
     public static boolean hasPendingSession() {
@@ -150,12 +208,16 @@ public class CommandExecutor {
 
     public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
         List<String> cmdList;
-        Charset cs = StandardCharsets.UTF_8;
+        Charset cs;
 
         if (isWindows()) {
-            cmdList = List.of("cmd.exe", "/c", "chcp 65001 >nul & " + command);
+            // Без "chcp 65001 >nul &": chcp не влияет на redirected stdout,
+            // а реальная кодировка определяется через getWindowsCharset().
+            cmdList = List.of("cmd.exe", "/c", command);
+            cs = getWindowsCharset();
         } else {
             cmdList = List.of("/bin/sh", "-c", command);
+            cs = StandardCharsets.UTF_8;
         }
 
         boolean shellMode = isInteractiveShell(command);
@@ -268,39 +330,24 @@ public class CommandExecutor {
     }
 
     // ============================================================
-    //  Неинтерактивный захват (exec:) — с опциональным live-стримом
+    //  Неинтерактивный захват (exec:)
     // ============================================================
 
-    /** Без live-стрима (обратная совместимость). */
     public static CaptureResult executeCapture(String command, long timeoutSeconds) {
         return executeCapture(command, timeoutSeconds, null);
     }
 
-    /**
-     * Запускает команду, захватывает stdout+stderr (merged).
-     *
-     * Если liveSink != null — каждый чанк (с вырезанными ANSI-последовательностями
-     * и \r) немедленно отправляется в liveSink.onOutput(...). Это позволяет
-     * стримить вывод exec:-команды прямо в чат, пока процесс ещё работает.
-     *
-     * stdin процесса немедленно закрывается: sudo, ssh, cat-без-аргумента
-     * получат EOF и завершатся ошибкой — это ожидаемое поведение.
-     *
-     * НЕ взаимодействует с pending-сессиями: параллельный sh:sudo su
-     * не пострадает и не будет перехвачен.
-     *
-     * Учитывает /cancel: сравнивает RuntimeState.getFetchCancelToken()
-     * с захваченным в начале; при изменении убивает процесс.
-     */
     public static CaptureResult executeCapture(String command, long timeoutSeconds,
                                                OutputCallback liveSink) {
         List<String> cmdList;
-        Charset cs = StandardCharsets.UTF_8;
+        Charset cs;
 
         if (isWindows()) {
-            cmdList = List.of("cmd.exe", "/c", "chcp 65001 >nul & " + command);
+            cmdList = List.of("cmd.exe", "/c", command);
+            cs = getWindowsCharset();
         } else {
             cmdList = List.of("/bin/sh", "-c", command);
+            cs = StandardCharsets.UTF_8;
         }
 
         long startToken = RuntimeState.getFetchCancelToken();
@@ -315,6 +362,11 @@ public class CommandExecutor {
                 if (dir.isDirectory()) pb.directory(dir);
             }
 
+            Log.info(LogSubsystem.CMD, "executeCapture: cmd=\"" + command
+                    + "\" wd=\"" + wd
+                    + "\" cs=" + cs.name()
+                    + "\" user.dir=\"" + System.getProperty("user.dir") + "\"");
+
             Process process = pb.start();
 
             try { process.getOutputStream().close(); } catch (IOException ignored) {}
@@ -322,6 +374,7 @@ public class CommandExecutor {
             StringBuilder output = new StringBuilder();
             boolean truncated = false;
             boolean cancelled = false;
+            int sinkChunks = 0;
 
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), cs))) {
                 char[] buf = new char[1024];
@@ -333,33 +386,36 @@ public class CommandExecutor {
                         break;
                     }
 
-                    // ANSI-очистка до записи в output и до отправки в liveSink,
-                    // чтобы чат и контекст LLM видели одинаково чистый текст.
                     String chunk = new String(buf, 0, len);
                     chunk = ANSI_PATTERN.matcher(chunk).replaceAll("");
                     chunk = chunk.replace("\r", "");
                     if (chunk.isEmpty()) continue;
 
+                    if (liveSink != null) {
+                        if (Log.isDebugEnabled(LogSubsystem.CMD)) {
+                            Log.debug(LogSubsystem.CMD, "sink chunk #" + (sinkChunks + 1)
+                                    + ": " + chunk.length() + " chars");
+                        }
+                        liveSink.onOutput(chunk);
+                        sinkChunks++;
+                    }
+
                     if (output.length() + chunk.length() > MAX_CAPTURE_CHARS) {
                         int remaining = MAX_CAPTURE_CHARS - output.length();
-                        if (remaining > 0) {
-                            String tail = chunk.substring(0, remaining);
-                            output.append(tail);
-                            if (liveSink != null) liveSink.onOutput(tail);
-                        }
+                        if (remaining > 0) output.append(chunk, 0, remaining);
                         truncated = true;
                         process.destroyForcibly();
                         break;
                     }
-
                     output.append(chunk);
-                    if (liveSink != null) liveSink.onOutput(chunk);
                 }
             }
 
             if (cancelled) {
                 String msg = "\n[CANCELLED by /cancel]";
                 if (liveSink != null) liveSink.onOutput(msg);
+                Log.info(LogSubsystem.CMD, "executeCapture cancelled: cmd=\"" + command
+                        + "\" chunks=" + sinkChunks);
                 return new CaptureResult(-1, output + msg, false, true);
             }
 
@@ -368,6 +424,8 @@ public class CommandExecutor {
                 process.destroyForcibly();
                 String msg = "\n[TIMEOUT: command killed after " + timeoutSeconds + "s]";
                 if (liveSink != null) liveSink.onOutput(msg);
+                Log.warn(LogSubsystem.CMD, "executeCapture timeout: cmd=\"" + command
+                        + "\" after " + timeoutSeconds + "s, chunks=" + sinkChunks);
                 return new CaptureResult(-1, output + msg, true, false);
             }
 
@@ -377,11 +435,17 @@ public class CommandExecutor {
                 tail = "\n[OUTPUT TRUNCATED at " + MAX_CAPTURE_CHARS + " chars]";
                 if (liveSink != null) liveSink.onOutput(tail);
             }
+            Log.info(LogSubsystem.CMD, "executeCapture done: cmd=\"" + command
+                    + "\" exit=" + exit + " chars=" + output.length()
+                    + " chunks=" + sinkChunks
+                    + " truncated=" + truncated);
             return new CaptureResult(exit, output + tail, false, false);
 
         } catch (Exception e) {
             String msg = "[Execution error: " + e.getMessage() + "]";
             if (liveSink != null) liveSink.onOutput(msg);
+            Log.error(LogSubsystem.CMD, "executeCapture failed: cmd=\"" + command
+                    + "\": " + e.getMessage());
             return new CaptureResult(-1, msg, false, false);
         }
     }

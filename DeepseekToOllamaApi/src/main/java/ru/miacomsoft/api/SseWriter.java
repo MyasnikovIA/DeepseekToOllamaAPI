@@ -130,9 +130,18 @@ public class SseWriter {
 
     public void textDelta(String text) {
         if (closed) return;
+
+        if (Log.isDebugEnabled(LogSubsystem.MSG)) {
+            Log.debug(LogSubsystem.MSG, "textDelta(" + text.length()
+                    + " chars, openai=" + isOpenAI.get()
+                    + ", closed=" + closed + ")");
+        }
+
         if (isOpenAI.get()) {
+            // OpenAI path (без изменений)
             JSONObject delta = new JSONObject().put("content", text);
-            JSONObject choice = new JSONObject().put("index", 0).put("delta", delta).put("finish_reason", JSONObject.NULL);
+            JSONObject choice = new JSONObject().put("index", 0).put("delta", delta)
+                    .put("finish_reason", JSONObject.NULL);
             JSONObject payload = new JSONObject()
                     .put("id", chunkId)
                     .put("object", "chat.completion.chunk")
@@ -142,6 +151,7 @@ public class SseWriter {
             event(payload);
             return;
         }
+
         ensureBlock("text", new JSONObject().put("type", "text").put("text", ""));
         event(new JSONObject()
                 .put("type", "content_block_delta")
