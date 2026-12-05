@@ -38,15 +38,16 @@ public class SseWriter {
     }
 
     /**
-     * Отправляет SSE-комментарий (пинг), чтобы клиент не обрывал соединение по таймауту,
-     * пока модель на сервере Ollama генерирует первые токены (prefill).
+     * Отправляет валидное Anthropic-событие ping, чтобы клиент не обрывал соединение
+     * по таймауту, пока модель на сервере Ollama загружается или генерирует первые токены.
      */
     public void ping() {
         if (closed) return;
         synchronized (lock) {
             if (closed) return;
             try {
-                os.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+                // По спецификации Anthropic Messages API ping отправляется как событие
+                os.write("event: ping\ndata: {\"type\":\"ping\"}\n\n".getBytes(StandardCharsets.UTF_8));
                 os.flush();
             } catch (IOException e) {
                 closed = true;
