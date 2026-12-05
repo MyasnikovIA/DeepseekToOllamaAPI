@@ -178,6 +178,11 @@ public final class AnthropicMessagesHandler {
     // ============================================================
 
     private static void handleSystemCommand(HttpExchange ex, String command) throws IOException {
+        // Перехват команды остановки
+        if (command.equalsIgnoreCase("kill") || command.equalsIgnoreCase("stop")) {
+            CommandExecutor.killCurrent();
+        }
+
         System.out.println("[CMD] Executing: " + command);
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
@@ -195,9 +200,15 @@ public final class AnthropicMessagesHandler {
             startMsg.put("usage", zeroUsage());
             sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
 
-            sse.textDelta("```bash\n");
-            CommandExecutor.execute(command, CMD_TIMEOUT_SECONDS, sse::textDelta);
-            sse.textDelta("\n```");
+            if (command.equalsIgnoreCase("kill") || command.equalsIgnoreCase("stop")) {
+                sse.textDelta("```text\n[Previous process killed]\n```");
+            } else {
+                sse.textDelta("```bash\n");
+                // Передаем лямбду () -> sse.closed, чтобы CommandExecutor знал, когда остановиться
+                CommandExecutor.execute(command, CMD_TIMEOUT_SECONDS, sse::textDelta, () -> sse.closed);
+                sse.textDelta("\n```");
+            }
+
             finish(sse, "end_turn");
         } catch (Exception e) {
             fail(sse, "Command execution failed: " + e.getMessage());

@@ -6,33 +6,34 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
-/**
- * Кроссплатформенный исполнитель команд.
- * В зависимости от ОС использует "cmd.exe /c" (Windows) или "/bin/sh -c" (Linux/Mac).
- *
- * Читает stdout и stderr одновременно (они объединяются через redirectErrorStream).
- * Вывод передаётся порциями (chunk by chunk) в колбэк, чтобы UI мог стримить текст.
- */
 public class CommandExecutor {
 
     public interface OutputCallback {
         void onOutput(String text);
     }
 
-    /** Проверка, запущен ли сервер на Windows */
+    // Ссылка на текущий запущенный процесс для возможности его убийства
+    private static volatile Process currentProcess = null;
+
+    // Регулярное выражение для удаления ANSI escape-последовательностей (цвета, очистка экрана)
+    private static final Pattern ANSI_PATTERN = Pattern.compile("\u001B(?:\\[[0-9;?]*[a-zA-Z]|\\][0-9][^\\u0007]*\\u0007)");
+
     public static boolean isWindows() {
         return System.getProperty("os.name").toLowerCase().contains("win");
     }
 
-    /**
-     * Выполняет команду, перенаправляя весь вывод (stdout+stderr) в callback.
-     *
-     * @param command        Команда для выполнения (без префикса sh: или cmd:)
-     * @param timeoutSeconds Максимальное время работы в секундах
-     * @param callback       Колбэк, принимающий куски текста
-     */
-    public static void execute(String command, long timeoutSeconds, OutputCallback callback) {
+    /** Принудительно убивает текущий запущенный процесс */
+    public static void killCurrent() {
+        if (currentProcess != null && currentProcess.isAlive()) {
+            currentProcess.destroyForcibly();
+            System.out.println("[CMD] Process killed by user request.");
+        }
+    }
+
+    public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
         List<String> cmdList;
         if (isWindows()) {
             cmdList = List.of("cmd.exe", "/c", command);
@@ -42,42 +43,56 @@ public class CommandExecutor {
 
         try {
             ProcessBuilder pb = new ProcessBuilder(cmdList);
-            // Объединяем stderr в stdout, чтобы клиент видел и ошибки, и обычный вывод
             pb.redirectErrorStream(true);
             Process process = pb.start();
 
-            // В Windows cmd часто выдает текст в OEM-кодировке (например, CP866).
-            // Пытаемся определить кодировку консоли, иначе используем UTF-8.
+            // Сохраняем ссылку
+            currentProcess = process;
+
             Charset cs = StandardCharsets.UTF_8;
             if (isWindows()) {
                 String enc = System.getProperty("sun.stdout.encoding");
                 if (enc != null && !enc.isEmpty()) {
-                    try {
-                        cs = Charset.forName(enc);
-                    } catch (Exception ignored) {}
+                    try { cs = Charset.forName(enc); } catch (Exception ignored) {}
                 } else {
                     cs = Charset.defaultCharset();
                 }
             }
 
-            // Читаем вывод процесса
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), cs))) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), cs))) {
                 char[] buf = new char[1024];
                 int len;
                 while ((len = reader.read(buf)) > 0) {
-                    callback.onOutput(new String(buf, 0, len));
+                    // Проверка: если клиент отключился (нажал "Стоп"), убиваем процесс
+                    if (isCancelled.getAsBoolean()) {
+                        process.destroyForcibly();
+                        break;
+                    }
+
+                    String chunk = new String(buf, 0, len);
+
+                    // Очищаем от ANSI-кодов, чтобы watch/top не ломали Markdown
+                    chunk = ANSI_PATTERN.matcher(chunk).replaceAll("");
+
+                    // Убираем возврат каретки \r, который часто используется для перезаписи строки
+                    chunk = chunk.replace("\r", "");
+
+                    if (!chunk.isEmpty()) {
+                        callback.onOutput(chunk);
+                    }
                 }
             }
 
-            // Ждём завершения с таймаутом
-            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                callback.onOutput("\n\n[Process terminated: timeout of " + timeoutSeconds + "s exceeded]");
+            if (process.isAlive()) {
+                if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    callback.onOutput("\n\n[Process terminated: timeout of " + timeoutSeconds + "s exceeded]");
+                }
             }
-
         } catch (Exception e) {
             callback.onOutput("\n[Execution error: " + e.getMessage() + "]");
+        } finally {
+            currentProcess = null;
         }
     }
 }
