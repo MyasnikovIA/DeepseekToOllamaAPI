@@ -1,6 +1,7 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
+import ru.miacomsoft.api.AppConfig;
 import ru.miacomsoft.api.Http;
 import ru.miacomsoft.api.RuntimeState;
 import ru.miacomsoft.api.SseWriter;
@@ -51,6 +52,8 @@ public class HelpCommand implements Command {
     }
 
     private String buildHelpText() {
+        AppConfig cfg = AppConfig.current();
+
         StringBuilder sb = new StringBuilder();
         sb.append("### Commands\n\n");
         sb.append("| Command | Description |\n");
@@ -71,24 +74,26 @@ public class HelpCommand implements Command {
                     .append(e.getDescription()).append(" |\n");
         }
 
+        sb.append("\n### LLM self-fetch (automatic refinement)\n\n");
+        if (cfg.allowLlmFetch) {
+            sb.append("- status: ✅ enabled (`allow_llm_fetch=true`)\n");
+            sb.append("- the LLM may emit `[FETCH] <cmd>` lines on its own — the server executes them, ")
+                    .append("appends the results as `[system: automatic refinement]`, and calls the LLM again\n");
+            sb.append("- max iterations: ").append(cfg.maxFetchIterations).append("\n");
+            sb.append("- shown in chat as: `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`\n");
+            sb.append("- interrupt with `/cancel` (pending shell + fetch both abort)\n");
+        } else {
+            sb.append("- status: ❌ disabled (`allow_llm_fetch=false` in config.json)\n");
+        }
+
         sb.append("\n**Path prefixes for `read:` / `readdir:`:**\n");
         sb.append("- `path` or `./path` — relative to working directory (see `cd:`)\n");
         sb.append("- `~/path` — relative to user home\n");
         sb.append("- `/abs/path` or `c:\\abs\\path` — absolute\n");
-        sb.append("- `@path` or `@../path` — relative to the **directory of the last read file** ")
-                .append("(tracked automatically; used to follow references found inside another file)\n");
+        sb.append("- `@path` or `@../path` — relative to the **directory of the last read file**\n");
 
-        sb.append("\n**Context expanders: putting a follow-up on the second line**\n");
+        sb.append("\n**Follow-up on the second line:**\n");
         sb.append("```\nread:src/Main.java\nОбъясни этот код\n```\n");
-        sb.append("```\ncurl: -H \"Accept: application/json\" https://api.example.com/v1/items\n")
-                .append("Опиши структуру ответа\n```\n");
-
-        sb.append("\n**Security:** `curl:` args are embedded into the LLM context. ")
-                .append("For requests with secrets (Bearer tokens, passwords, `-u user:pass`), ")
-                .append("use `sh:curl ...` — terminal command output does NOT go to the LLM.\n");
-
-        sb.append("\n**Note:** In Embedding mode (when a model like `nomic-embed-text` is active), ")
-                .append("any text sent will be converted to a vector of numbers.\n");
 
         String activeModel = RuntimeState.getActiveModel();
         sb.append("\n**Current model:** `").append(activeModel).append("`")

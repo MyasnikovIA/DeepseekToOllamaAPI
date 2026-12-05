@@ -7,8 +7,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Хранилище состояния времени выполнения.
  * Позволяет менять активную модель и режим эмбеддингов "на лету",
- * хранить макросы (см. MacroCommand), текущий рабочий каталог (cd:)
- * и каталог последнего успешно прочитанного файла (read:@).
+ * хранить макросы (см. MacroCommand), текущий рабочий каталог (cd:),
+ * каталог последнего прочитанного файла (read:@) и токен отмены
+ * выполняющегося fetch-оркестратора (см. FetchOrchestrator).
  */
 public final class RuntimeState {
 
@@ -17,11 +18,19 @@ public final class RuntimeState {
 
     private static final Map<String, String> macros = new ConcurrentHashMap<>();
 
-    /** Текущий рабочий каталог для sh:/cd:/read:/readdir:. */
+    /** Текущий рабочий каталог для sh:/cd:/read:/readdir:/curl:. */
     private static volatile String workingDirectory = System.getProperty("user.dir", ".");
 
     /** Каталог последнего успешно прочитанного файла — база для read:@. */
     private static volatile String lastReadDirectory = null;
+
+    /**
+     * Токен отмены fetch-оркестратора.
+     * Оркестратор захватывает текущее значение при старте; если оно
+     * изменилось — abort между итерациями.
+     * Сбрасывается командой `/cancel` в CommandRouter.
+     */
+    private static volatile long fetchCancelToken = 0L;
 
     private RuntimeState() {}
 
@@ -80,6 +89,20 @@ public final class RuntimeState {
             lastReadDirectory = dir;
             Log.info(LogSubsystem.RUNTIME, "Last read directory: " + lastReadDirectory);
         }
+    }
+
+    // ============================================================
+    //  Отмена выполняющегося fetch-оркестратора
+    // ============================================================
+
+    public static long getFetchCancelToken() {
+        return fetchCancelToken;
+    }
+
+    /** Увеличивает токен — все активные оркестраторы прервутся на следующей итерации. */
+    public static void requestFetchCancel() {
+        fetchCancelToken++;
+        Log.info(LogSubsystem.RUNTIME, "Fetch cancel requested (token=" + fetchCancelToken + ")");
     }
 
     // ============================================================

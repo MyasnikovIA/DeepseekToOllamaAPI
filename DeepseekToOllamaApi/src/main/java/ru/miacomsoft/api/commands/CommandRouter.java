@@ -3,6 +3,7 @@ package ru.miacomsoft.api.commands;
 import com.sun.net.httpserver.HttpExchange;
 import ru.miacomsoft.api.CommandExecutor;
 import ru.miacomsoft.api.Http;
+import ru.miacomsoft.api.RuntimeState;
 import ru.miacomsoft.api.SseWriter;
 
 import java.io.IOException;
@@ -10,6 +11,16 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * Центральный реестр команд и контекст-экспандеров.
+ *
+ * Порядок обработки входящего сообщения:
+ *   1. /cancel, /stop — универсальная остановка (pending shell + fetch-цикл).
+ *   2. Pending-сессия (sudo-пароль / интерактивный shell).
+ *   3. Терминальные команды (help, sh:, cd:, ...).
+ *   4. Если до этого не сработало — handler пробует tryExpandContext()
+ *      (read:, readdir:, curl:) и идёт в LLM.
+ */
 public final class CommandRouter {
 
     private static final List<Command> COMMANDS = List.of(
@@ -28,7 +39,7 @@ public final class CommandRouter {
     private static final List<ContextExpander> EXPANDERS = List.of(
             new ReadCommand(),
             new ReadDirCommand(),
-            new CurlCommand()          // ← новое
+            new CurlCommand()
     );
 
     private CommandRouter() {}
@@ -38,12 +49,20 @@ public final class CommandRouter {
         String trimmed = lastUserText.trim();
         if (trimmed.isEmpty()) return false;
 
+        // ---------- 1. Универсальная отмена ----------
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.equals("/cancel") || lower.equals("/stop")) {
+            RuntimeState.requestFetchCancel();
+            CommandExecutor.killCurrent();
+            respondWithText(ex, "🛑 Cancel requested (pending shell + active fetch).\n");
+            return true;
+        }
+
+        // ---------- 2. Pending session ----------
         if (CommandExecutor.hasPendingSession()) {
-            String lower = trimmed.toLowerCase(Locale.ROOT);
-            boolean cancel = lower.equals("/cancel")
-                    || lower.equals("sh:kill") || lower.equals("sh:stop")
+            boolean killAlias = lower.equals("sh:kill") || lower.equals("sh:stop")
                     || lower.equals("cmd:kill") || lower.equals("cmd:stop");
-            if (cancel) {
+            if (killAlias) {
                 CommandExecutor.killCurrent();
                 respondWithText(ex, "✅ Pending process killed.\n");
             } else {
@@ -52,6 +71,7 @@ public final class CommandRouter {
             return true;
         }
 
+        // ---------- 3. Regular commands ----------
         for (Command cmd : COMMANDS) {
             if (cmd.matches(trimmed)) {
                 cmd.execute(ex, trimmed);

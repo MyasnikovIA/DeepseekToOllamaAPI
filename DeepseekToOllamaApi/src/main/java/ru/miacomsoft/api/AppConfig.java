@@ -24,6 +24,11 @@ public final class AppConfig {
     public static final boolean DEFAULT_THINK     = true;
     public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
 
+    /** По умолчанию LLM может запрашивать доп. контекст через [FETCH]. */
+    public static final boolean DEFAULT_ALLOW_LLM_FETCH    = true;
+    /** Максимум итераций "запрос → fetch → уточнение" на одно сообщение пользователя. */
+    public static final int     DEFAULT_MAX_FETCH_ITERATIONS = 3;
+
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
@@ -44,9 +49,13 @@ public final class AppConfig {
     public final long         maxFileStorageBytes;
     public final String       sourcePath;
 
+    public final boolean      allowLlmFetch;
+    public final int          maxFetchIterations;
+
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      boolean think, long maxFileStorageBytes, String sourcePath) {
+                      boolean think, long maxFileStorageBytes, String sourcePath,
+                      boolean allowLlmFetch, int maxFetchIterations) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -55,6 +64,8 @@ public final class AppConfig {
         this.think = think;
         this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
+        this.allowLlmFetch = allowLlmFetch;
+        this.maxFetchIterations = maxFetchIterations;
     }
 
     public static AppConfig current() { return current; }
@@ -70,7 +81,9 @@ public final class AppConfig {
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
                 DEFAULT_THINK,
                 DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
-                null);
+                null,
+                DEFAULT_ALLOW_LLM_FETCH,
+                DEFAULT_MAX_FETCH_ITERATIONS);
     }
 
     public static AppConfig load(String[] args) {
@@ -147,6 +160,8 @@ public final class AppConfig {
                 + "  \"model\": \"" + DEFAULT_MODEL + "\",\n"
                 + "  \"api_keys\": [],\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
+                + "  \"allow_llm_fetch\": " + DEFAULT_ALLOW_LLM_FETCH + ",\n"
+                + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
                 + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
@@ -201,6 +216,14 @@ public final class AppConfig {
             }
 
             boolean think = o.optBoolean("think", DEFAULT_THINK);
+            boolean allowLlmFetch = o.optBoolean("allow_llm_fetch", DEFAULT_ALLOW_LLM_FETCH);
+
+            int maxFetchIterations = o.optInt("max_fetch_iterations", DEFAULT_MAX_FETCH_ITERATIONS);
+            if (maxFetchIterations < 0) {
+                Log.warn(LogSubsystem.CONFIG, "некорректный max_fetch_iterations " + maxFetchIterations
+                        + " — берём " + DEFAULT_MAX_FETCH_ITERATIONS);
+                maxFetchIterations = DEFAULT_MAX_FETCH_ITERATIONS;
+            }
 
             long maxStorageMb = o.optLong("max_file_storage_mb", DEFAULT_MAX_FILE_STORAGE_MB);
             if (maxStorageMb <= 0) {
@@ -210,6 +233,10 @@ public final class AppConfig {
             long maxFileStorageBytes = maxStorageMb * 1024 * 1024;
 
             Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
+            Log.info(LogSubsystem.CONFIG, "allow_llm_fetch: " + allowLlmFetch
+                    + (o.has("allow_llm_fetch") ? " (явно)" : " (по умолчанию)")
+                    + ", max_fetch_iterations: " + maxFetchIterations
+                    + (o.has("max_fetch_iterations") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
@@ -219,7 +246,9 @@ public final class AppConfig {
                     Collections.unmodifiableSet(inlineExt),
                     think,
                     maxFileStorageBytes,
-                    path.toAbsolutePath().toString());
+                    path.toAbsolutePath().toString(),
+                    allowLlmFetch,
+                    maxFetchIterations);
         } catch (IOException | RuntimeException e) {
             if (required) {
                 Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать " + path + ": " + e.getMessage());
@@ -294,6 +323,8 @@ public final class AppConfig {
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
                 + ", think=" + think
+                + ", allowLlmFetch=" + allowLlmFetch
+                + ", maxFetchIterations=" + maxFetchIterations
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';

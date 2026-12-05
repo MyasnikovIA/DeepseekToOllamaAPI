@@ -14,10 +14,18 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/**
+ * POST /anthropic/v1/messages
+ *
+ * Anthropic Messages API → Ollama /api/chat.
+ *
+ * Если AppConfig.allowLlmFetch=true, диалог ведётся через FetchOrchestrator:
+ * после каждого ответа LLM проверяется наличие [FETCH] директив и при
+ * необходимости выполняется дозагрузка контекста с повторной отправкой.
+ */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -63,12 +71,11 @@ public final class AnthropicMessagesHandler {
 
         String lastUserText = getLastUserText(req);
 
-        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ (read:/readdir:) ----------
+        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ ----------
         if (lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText);
                 if (expanded != null) {
-                    // Запрос пользователя — со второй строки (если есть).
                     int nl = lastUserText.indexOf('\n');
                     String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
 
@@ -80,7 +87,7 @@ public final class AnthropicMessagesHandler {
                     lastUserText = newContent;
 
                     Log.info(LogSubsystem.MSG, "context expansion: "
-                            + (expanded.length()) + " chars injected into last user message");
+                            + expanded.length() + " chars injected into last user message");
                 }
             } catch (IOException e) {
                 Http.writeError(ex, 400, "context expansion failed: " + e.getMessage());
@@ -93,16 +100,16 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 3) РАЗРЕШЕНИЕ МОДЕЛИ ----------
+        // ---------- 3) МОДЕЛЬ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
-        // ---------- 4) РЕЖИМ ЭМБЕДДИНГОВ ----------
+        // ---------- 4) EMBEDDING ----------
         if (isEmbeddingModel(model.resolved()) && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, model, lastUserText);
             return;
         }
 
-        // ---------- 5) ОБЫЧНЫЙ ЧАТ ----------
+        // ---------- 5) ЧАТ ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
         if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
@@ -142,101 +149,27 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
-        AtomicBoolean firstChunkReceived = new AtomicBoolean(false);
-        Thread heartbeat = new Thread(() -> {
-            try {
-                while (!firstChunkReceived.get() && !sse.isClosed()) {
-                    Thread.sleep(2000);
-                    if (!firstChunkReceived.get() && !sse.isClosed()) {
-                        sse.ping();
-                    }
-                }
-            } catch (InterruptedException ignored) {}
-        });
-        heartbeat.setDaemon(true);
-        heartbeat.start();
-
         try {
-            sse.startMessage(model.requested());
-
-            JSONObject ollamaReq = new JSONObject();
-            ollamaReq.put("model", model.resolved());
-            ollamaReq.put("messages", parsed.ollamaMessages);
-            ollamaReq.put("stream", true);
-            ollamaReq.put("think", think);
-
-            OllamaClient.chatStream(ollamaReq, new OllamaClient.StreamHandler() {
-                @Override
-                public void onLine(String line) {
-                    try {
-                        JSONObject chunk = new JSONObject(line);
-                        if (chunk.has("error")) {
-                            String err = chunk.optString("error", "unknown error");
-                            Log.error(LogSubsystem.MSG, "Ollama error chunk: " + err);
-                            sse.fail(err);
-                            return;
-                        }
-                        boolean done = chunk.optBoolean("done", false);
-                        JSONObject msg = chunk.optJSONObject("message");
-                        if (msg != null) {
-                            String thinkingText = msg.optString("thinking", "");
-                            String content = msg.optString("content", "");
-
-                            if (!thinkingText.isEmpty() || !content.isEmpty()) {
-                                firstChunkReceived.set(true);
-                            }
-
-                            if (!thinkingText.isEmpty()) sse.thinkingDelta(thinkingText);
-                            if (!content.isEmpty()) sse.textDelta(content);
-                        }
-                        if (done) {
-                            firstChunkReceived.set(true);
-                            sse.finish(toAnthropicStopReason(chunk.optString("done_reason", "stop")));
-                        }
-                    } catch (Exception e) {
-                        Log.error(LogSubsystem.MSG, "parse chunk failed: " + e.getMessage() + " | raw line: " + line);
-                        sse.fail("parse chunk failed: " + e.getMessage());
-                    }
-                }
-
-                @Override
-                public void onEnd() {
-                    firstChunkReceived.set(true);
-                    if (!sse.isClosed()) {
-                        Log.warn(LogSubsystem.MSG, "Ollama stream ended without 'done:true' chunk (model=" + model.resolved() + ")");
-                        sse.finish("end_turn");
-                    }
-                }
-
-                @Override
-                public void onError(Throwable t) {
-                    firstChunkReceived.set(true);
-                    String err = t.getMessage() == null ? t.toString() : t.getMessage();
-                    Log.error(LogSubsystem.MSG, "Ollama stream error (model=" + model.resolved() + "): " + err);
-                    if (t.getCause() != null) {
-                        Log.error(LogSubsystem.MSG, "Caused by: " + t.getCause().getMessage());
-                    }
-                    sse.fail(err);
-                }
-            }, sse::isClosed);
-
+            FetchOrchestrator.Result res = FetchOrchestrator.run(
+                    parsed.ollamaMessages,
+                    model.resolved(),
+                    model.requested(),
+                    think,
+                    sse,
+                    sse::isClosed);
+            Log.info(LogSubsystem.MSG, "orchestrator finished: completed=" + res.completed
+                    + ", iterations=" + res.iterations
+                    + ", error=" + (res.error == null ? "<none>" : res.error));
         } catch (Exception e) {
-            firstChunkReceived.set(true);
-            Log.error(LogSubsystem.MSG, "Failed to send to Ollama: " + e.getMessage());
-            sse.fail("send to ollama failed: " + e.getMessage());
+            Log.error(LogSubsystem.MSG, "orchestrator crashed: " + e.getMessage());
+            if (!sse.isClosed()) sse.fail("orchestrator crashed: " + e.getMessage());
         }
     }
 
     // ============================================================
-    //  Подмена последнего user-сообщения (для read:/readdir:)
+    //  Подмена последнего user-сообщения (для read:/readdir:/curl:)
     // ============================================================
 
-    /**
-     * Заменяет content последнего user-сообщения на newContent.
-     * - Если content был строкой → подменяет.
-     * - Если content был массивом частей → вставляет text-часть в начало,
-     *   оставляя нетронутыми image/document-части.
-     */
     private static void replaceLastUserContent(JSONObject req, String newContent) {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) return;
@@ -248,7 +181,6 @@ public final class AnthropicMessagesHandler {
 
             Object content = m.opt("content");
             if (content instanceof JSONArray parts) {
-                // Найти первую text-часть и заменить её. Если нет — вставить в начало.
                 for (int j = 0; j < parts.length(); j++) {
                     JSONObject p = parts.optJSONObject(j);
                     if (p != null && "text".equals(p.optString("type", ""))) {
@@ -268,7 +200,8 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Остальные методы без изменений
+    //  resolveRequestedModel / findAutoAlias / getCachedModels
+    //  (без изменений)
     // ============================================================
 
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
@@ -480,7 +413,8 @@ public final class AnthropicMessagesHandler {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) throw new InvalidRequest("missing 'messages'");
 
-        String systemText = req.optString("system", "").trim();
+        // Инъекция [FETCH-PROTOCOL] в системный промпт.
+        String systemText = SystemPrompt.withFetchProtocol(req.optString("system", "").trim());
         String latestReminder = req.optString("latest_reminder", "").trim();
 
         List<JSONObject> history = new ArrayList<>();

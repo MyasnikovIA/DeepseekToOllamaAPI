@@ -24,6 +24,11 @@ import java.util.Locale;
  *   log: silent              — выключить всё (OFF)
  *   log: reset               — синоним "log: all"
  *
+ * Диагностика LLM-fetch идёт в подсистему MSG (там же, где обычный поток
+ * ответа), а также в RUNTIME (токен отмены) и URL (curl). Включение:
+ *   log: debug msg
+ *   log: debug url
+ *
  * <SUB> регистронезависим (msg / Msg / MSG). Неизвестная подсистема → ошибка.
  */
 public class LogCommand implements Command {
@@ -119,9 +124,9 @@ public class LogCommand implements Command {
 
     @Override
     public String getDescription() {
-        return "Manage per-subsystem log levels at runtime: `log: list`, `log: on <SUB>`, "
-                + "`log: off <SUB>`, `log: debug <SUB>`, `log: set <SUB> <LEVEL>`, "
-                + "`log: only <SUB>`, `log: all`, `log: silent`.";
+        return "Manage per-subsystem log levels at runtime. Also controls [FETCH]-orchestrator "
+                + "debug output (subsystem MSG for iterations/directives, URL for curl, "
+                + "RUNTIME for cancel token). Use `log: debug msg` to see fetch activity.";
     }
 
     // ============================================================

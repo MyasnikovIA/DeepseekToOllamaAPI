@@ -2,6 +2,7 @@ package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
 import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.CommandExecutor;
 import ru.miacomsoft.api.Http;
 import ru.miacomsoft.api.OllamaClient;
 import ru.miacomsoft.api.RuntimeState;
@@ -20,7 +21,9 @@ import java.util.Locale;
  *   sys:            — все разделы
  *   sys: os         — ОС
  *   sys: java       — JVM
- *   sys: ollama     — URL, модель, режим, доступность
+ *   sys: ollama     — URL, модель, режим, доступность, LLM-fetch настройки
+ *   sys: fetch      — состояние LLM-fetch (allow, max iter, cancel token, last read dir)
+ *   sys: pending    — есть ли активная pending-сессия (sudo / shell)
  *   sys: mem        — heap
  *   sys: time       — аптайм, текущее время
  *
@@ -58,6 +61,7 @@ public class SysCommand implements Command {
             String text;
             if (args.isEmpty()) {
                 text = sectionOs() + "\n" + sectionJava() + "\n" + sectionOllama()
+                        + "\n" + sectionFetch() + "\n" + sectionPending()
                         + "\n" + sectionMem() + "\n" + sectionTime();
             } else if (lowerArgs.equals("os")) {
                 text = sectionOs();
@@ -65,6 +69,10 @@ public class SysCommand implements Command {
                 text = sectionJava();
             } else if (lowerArgs.equals("ollama")) {
                 text = sectionOllama();
+            } else if (lowerArgs.equals("fetch")) {
+                text = sectionFetch();
+            } else if (lowerArgs.equals("pending")) {
+                text = sectionPending();
             } else if (lowerArgs.equals("mem")) {
                 text = sectionMem();
             } else if (lowerArgs.equals("time")) {
@@ -75,6 +83,8 @@ public class SysCommand implements Command {
                         + "- `sys: os`\n"
                         + "- `sys: java`\n"
                         + "- `sys: ollama`\n"
+                        + "- `sys: fetch`\n"
+                        + "- `sys: pending`\n"
                         + "- `sys: mem`\n"
                         + "- `sys: time`\n";
             }
@@ -93,7 +103,8 @@ public class SysCommand implements Command {
 
     @Override
     public String getDescription() {
-        return "System diagnostics (read-only): `sys: os`, `sys: java`, `sys: ollama`, `sys: mem`, `sys: time`. "
+        return "System diagnostics (read-only): `sys: os`, `sys: java`, `sys: ollama`, "
+                + "`sys: fetch`, `sys: pending`, `sys: mem`, `sys: time`. "
                 + "Run bare `sys:` for all sections.";
     }
 
@@ -149,6 +160,48 @@ public class SysCommand implements Command {
             sb.append("- reachable: ❌ no — ").append(err == null ? "unknown error" : err).append("\n");
         }
         sb.append("- think enabled (config): `").append(cfg.think).append("`\n");
+        return sb.toString();
+    }
+
+    private String sectionFetch() {
+        AppConfig cfg = AppConfig.current();
+        long token = RuntimeState.getFetchCancelToken();
+        String lastDir = RuntimeState.getLastReadDirectory();
+        String wd = RuntimeState.getWorkingDirectory();
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("### LLM self-fetch\n\n");
+        sb.append("- enabled (config): `").append(cfg.allowLlmFetch).append("`")
+                .append(cfg.allowLlmFetch ? "" : " *(LLM will not be told about [FETCH])*").append("\n");
+        sb.append("- max iterations (config): `").append(cfg.maxFetchIterations).append("`\n");
+        sb.append("- cancel token: `").append(token).append("`")
+                .append(" *(incremented by /cancel; active orchestrator aborts on change)*\n");
+        sb.append("- working directory: `").append(wd).append("`\n");
+        if (lastDir != null) {
+            sb.append("- last read directory: `").append(lastDir).append("`")
+                    .append(" *(base for `read:@…` and `readdir:@…`)*\n");
+        } else {
+            sb.append("- last read directory: *(none yet)*\n");
+        }
+        sb.append("\nDirective format: `[FETCH] read:<path>`, ")
+                .append("`[FETCH] readdir:<path>`, `[FETCH] curl:<curl-args>` ")
+                .append("— each on its own line. ")
+                .append("Progress is shown in chat as `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`.\n");
+        return sb.toString();
+    }
+
+    private String sectionPending() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("### Pending session (sudo / interactive shell)\n\n");
+        if (CommandExecutor.hasPendingSession()) {
+            String info = CommandExecutor.getPendingInfo();
+            sb.append("- status: ⏳ waiting for input\n");
+            sb.append("- info: `").append(info == null ? "?" : info).append("`\n");
+            sb.append("- next chat message (except `/cancel`, `sh:kill`, `sh:stop`, ")
+                    .append("`cmd:kill`, `cmd:stop`) is sent to the process stdin\n");
+        } else {
+            sb.append("- status: ✅ idle (no process is waiting for stdin)\n");
+        }
         return sb.toString();
     }
 

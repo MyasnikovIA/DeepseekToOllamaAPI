@@ -7,13 +7,18 @@ import ru.miacomsoft.api.commands.CommandRouter;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
+/**
+ * POST /v1/chat/completions  (OpenAI-совместимый)
+ *
+ * В отличие от предыдущей версии, весь стриминг теперь идёт через SseWriter
+ * в OpenAI-режиме (setOpenAIMode(true)). Это позволяет переиспользовать
+ * FetchOrchestrator без дублирования логики "ответ → fetch → уточнение".
+ */
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -51,7 +56,7 @@ public final class OpenAIChatHandler {
 
         String lastUserText = getLastUserText(req);
 
-        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ (read:/readdir:) ----------
+        // ---------- 1) КОНТЕКСТ-ЭКСПАНДЕРЫ ----------
         if (lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText);
@@ -87,27 +92,56 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // ---------- 3) ОБЫЧНЫЙ ЧАТ ----------
+        // ---------- 3) МОДЕЛЬ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
         boolean think = AppConfig.current().think && req.optBoolean("think", false);
 
-        JSONArray messages = req.optJSONArray("messages");
+        // ---------- 4) СБОРКА messages для Ollama ----------
         JSONArray ollamaMessages = new JSONArray();
-        if (messages != null) {
-            for (int i = 0; i < messages.length(); i++) {
-                JSONObject m = messages.optJSONObject(i);
-                if (m != null) {
+
+        // Инъекция [FETCH-PROTOCOL] в system, если allow_llm_fetch=true.
+        // Если у клиента есть system-сообщение, модифицируем именно его.
+        boolean systemHandled = false;
+        JSONArray src = req.optJSONArray("messages");
+        if (src != null) {
+            for (int i = 0; i < src.length(); i++) {
+                JSONObject m = src.optJSONObject(i);
+                if (m == null) continue;
+                String role = m.optString("role", "user");
+                String content = m.optString("content", "");
+
+                if ("system".equals(role) && !systemHandled) {
+                    String injected = SystemPrompt.withFetchProtocol(content);
                     ollamaMessages.put(new JSONObject()
-                            .put("role", m.optString("role", "user"))
-                            .put("content", m.optString("content", "")));
+                            .put("role", "system")
+                            .put("content", injected));
+                    systemHandled = true;
+                } else {
+                    ollamaMessages.put(new JSONObject()
+                            .put("role", role)
+                            .put("content", content));
                 }
+            }
+        }
+        if (!systemHandled) {
+            String injected = SystemPrompt.withFetchProtocol("");
+            if (!injected.isEmpty()) {
+                JSONArray withSystem = new JSONArray();
+                withSystem.put(new JSONObject()
+                        .put("role", "system")
+                        .put("content", injected));
+                for (int i = 0; i < ollamaMessages.length(); i++) {
+                    withSystem.put(ollamaMessages.get(i));
+                }
+                ollamaMessages = withSystem;
             }
         }
 
         Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
                 + ", think=" + think + ", model=" + model.resolved());
 
+        // ---------- 5) SSE-ответ через оркестратор ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -115,84 +149,29 @@ public final class OpenAIChatHandler {
         ex.sendResponseHeaders(200, 0);
         OutputStream os = ex.getResponseBody();
 
-        String chunkId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        long created = System.currentTimeMillis() / 1000L;
-        Object lock = new Object();
-        boolean[] closed = {false};
-
+        SseWriter sse = new SseWriter(os);
+        SseWriter.setOpenAIMode(true);
         try {
-            JSONObject ollamaReq = new JSONObject();
-            ollamaReq.put("model", model.resolved());
-            ollamaReq.put("messages", ollamaMessages);
-            ollamaReq.put("stream", true);
-            ollamaReq.put("think", think);
-
-            OllamaClient.chatStream(ollamaReq, new OllamaClient.StreamHandler() {
-                @Override
-                public void onLine(String line) {
-                    try {
-                        JSONObject chunk = new JSONObject(line);
-                        if (chunk.has("error")) {
-                            sendError(os, lock, closed, chunk.optString("error", "unknown error"));
-                            return;
-                        }
-                        boolean done = chunk.optBoolean("done", false);
-                        JSONObject msg = chunk.optJSONObject("message");
-                        if (msg != null) {
-                            String content = msg.optString("content", "");
-                            String thinking = msg.optString("thinking", "");
-                            String textToSend = content;
-                            if (textToSend.isEmpty() && !thinking.isEmpty()) {
-                                textToSend = thinking;
-                            }
-                            if (!textToSend.isEmpty()) {
-                                sendChunk(os, lock, closed, chunkId, created, model.requested(), textToSend, null);
-                            }
-                        }
-                        if (done) {
-                            sendChunk(os, lock, closed, chunkId, created, model.requested(), null, "stop");
-                            synchronized (lock) {
-                                if (!closed[0]) {
-                                    os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
-                                    os.flush();
-                                    closed[0] = true;
-                                    os.close();
-                                }
-                            }
-                        }
-                    } catch (Exception e) {
-                        sendError(os, lock, closed, "parse failed: " + e.getMessage());
-                    }
-                }
-
-                @Override
-                public void onEnd() {
-                    synchronized (lock) {
-                        if (!closed[0]) {
-                            sendChunk(os, lock, closed, chunkId, created, model.requested(), null, "stop");
-                            try {
-                                os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
-                                os.flush();
-                            } catch (IOException ignored) {}
-                            closed[0] = true;
-                            try { os.close(); } catch (IOException ignored) {}
-                        }
-                    }
-                }
-
-                @Override
-                public void onError(Throwable t) {
-                    sendError(os, lock, closed, t.getMessage() == null ? t.toString() : t.getMessage());
-                }
-            }, () -> closed[0]);
-
+            FetchOrchestrator.Result res = FetchOrchestrator.run(
+                    ollamaMessages,
+                    model.resolved(),
+                    model.requested(),
+                    think,
+                    sse,
+                    sse::isClosed);
+            Log.info(LogSubsystem.MSG, "OpenAI orchestrator finished: completed=" + res.completed
+                    + ", iterations=" + res.iterations
+                    + ", error=" + (res.error == null ? "<none>" : res.error));
         } catch (Exception e) {
-            sendError(os, lock, closed, "send failed: " + e.getMessage());
+            Log.error(LogSubsystem.MSG, "orchestrator crashed: " + e.getMessage());
+            if (!sse.isClosed()) sse.fail("orchestrator crashed: " + e.getMessage());
+        } finally {
+            SseWriter.clearOpenAIMode();
         }
     }
 
     // ============================================================
-    //  Подмена последнего user-сообщения (для read:/readdir:)
+    //  Подмена последнего user-сообщения
     // ============================================================
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {
@@ -225,51 +204,9 @@ public final class OpenAIChatHandler {
     }
 
     // ============================================================
-    //  Остальные методы без изменений
+    //  resolveRequestedModel / findAutoAlias / getCachedModels / getLastUserText
+    //  (без изменений)
     // ============================================================
-
-    private static void sendChunk(OutputStream os, Object lock, boolean[] closed, String id, long created, String model, String content, String finishReason) {
-        synchronized (lock) {
-            if (closed[0]) return;
-            try {
-                JSONObject delta = new JSONObject();
-                if (content != null) delta.put("content", content);
-
-                JSONObject choice = new JSONObject();
-                choice.put("index", 0);
-                choice.put("delta", delta);
-                if (finishReason != null) choice.put("finish_reason", finishReason);
-                else choice.put("finish_reason", JSONObject.NULL);
-
-                JSONObject payload = new JSONObject();
-                payload.put("id", id);
-                payload.put("object", "chat.completion.chunk");
-                payload.put("created", created);
-                payload.put("model", model);
-                payload.put("choices", new JSONArray().put(choice));
-
-                os.write(("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
-                os.flush();
-            } catch (IOException e) {
-                closed[0] = true;
-            }
-        }
-    }
-
-    private static void sendError(OutputStream os, Object lock, boolean[] closed, String msg) {
-        synchronized (lock) {
-            if (closed[0]) return;
-            try {
-                JSONObject err = new JSONObject();
-                err.put("error", new JSONObject().put("message", msg).put("type", "api_error"));
-                os.write(("data: " + err.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
-                os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
-                os.flush();
-            } catch (IOException ignored) {}
-            closed[0] = true;
-            try { os.close(); } catch (IOException ignored) {}
-        }
-    }
 
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
