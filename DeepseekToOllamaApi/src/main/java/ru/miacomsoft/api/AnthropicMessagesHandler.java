@@ -25,13 +25,13 @@ import java.util.regex.Pattern;
  *   - "sh:" / "cmd:" — выполнение консольной команды.
  *   - "sh: kill"     — принудительная остановка текущей запущенной команды.
  *   - "url:"         — загрузка контента по ссылке.
- *   - "model: list"  — список установленных моделей.
- *   - "model: <имя>" — переключение активной модели (без изменения config.json).
+ *   - "model: list"  — список установленных моделей (с размерами и возможностями).
+ *   - "model: <имя>" — переключение активной модели.
  */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
-    private static final long CMD_TIMEOUT_SECONDS = 300; // 5 минут на команду
+    private static final long CMD_TIMEOUT_SECONDS = 300;
 
     private static final int MAX_ASSISTANT_CHARS       = 4000;
     private static final int MAX_USER_CHARS            = 8000;
@@ -50,7 +50,6 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1) прочитать тело ----------
         String body;
         try (var is = ex.getRequestBody()) {
             body = Http.readBody(is, MAX_BODY_BYTES);
@@ -67,30 +66,35 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1a) ПЕРЕХВАТ КОМАНД ----------
+        // ---------- 1) ПЕРЕХВАТ КОМАНД ----------
         String lastUserText = getLastUserText(req);
         if (lastUserText != null) {
             String trimmed = lastUserText.trim();
             String lower = trimmed.toLowerCase();
 
             if (lower.startsWith("sh:") || lower.startsWith("cmd:")) {
-                String command = trimmed.substring(4).trim();
-                handleSystemCommand(ex, command);
+                handleSystemCommand(ex, trimmed.substring(4).trim());
                 return;
             }
             if (lower.startsWith("url:")) {
-                String url = trimmed.substring(4).trim();
-                handleUrlFetch(ex, url);
+                handleUrlFetch(ex, trimmed.substring(4).trim());
                 return;
             }
             if (lower.startsWith("model:")) {
-                String args = trimmed.substring(6).trim();
-                handleModelCommand(ex, args);
+                handleModelCommand(ex, trimmed.substring(6).trim());
                 return;
             }
         }
 
-        // ---------- 1b) флаг thinking ----------
+        // ---------- 2) ПРОВЕРКА НА РЕЖИМ ЭМБЕДДИНГОВ ----------
+        String modelName = RuntimeState.getActiveModel();
+
+        if (RuntimeState.isEmbeddingMode() && lastUserText != null && !lastUserText.trim().isEmpty()) {
+            handleEmbedding(ex, modelName, lastUserText);
+            return; // Текст ушел в эмбеддинги, не идем в чат
+        }
+
+        // ---------- 3) ОБЫЧНЫЙ ЧАТ ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
         if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
@@ -98,7 +102,6 @@ public final class AnthropicMessagesHandler {
         }
         boolean think = AppConfig.current().think && clientThinking;
 
-        // ---------- 2) распарсить ----------
         ParsedInput parsed;
         try {
             parsed = parseInput(req);
@@ -112,9 +115,6 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // Берем актуальную модель из RuntimeState
-        String modelName = RuntimeState.getActiveModel();
-
         System.out.println("[MSG] in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
@@ -122,7 +122,6 @@ public final class AnthropicMessagesHandler {
                 + ", think=" + think
                 + ", model=" + modelName);
 
-        // ---------- 3) открыть SSE ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -132,11 +131,9 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
-        String messageId = "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
-
         try {
             JSONObject startMsg = new JSONObject();
-            startMsg.put("id", messageId);
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
             startMsg.put("model", modelName);
             startMsg.put("usage", zeroUsage());
             sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
@@ -179,12 +176,56 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Логика смены и просмотра моделей (model:)
+    //  Логика эмбеддингов
+    // ============================================================
+
+    private static void handleEmbedding(HttpExchange ex, String modelName, String text) throws IOException {
+        System.out.println("[EMBED] Generating vector for text length=" + text.length() + " using model=" + modelName);
+
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            JSONObject startMsg = new JSONObject();
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            startMsg.put("model", modelName);
+            startMsg.put("usage", zeroUsage());
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
+
+            try {
+                JSONArray vector = OllamaClient.embed(modelName, text);
+                // Форматируем массив для читаемости
+                StringBuilder sb = new StringBuilder();
+                sb.append("```json\n[\n");
+                int len = vector.length();
+                for (int i = 0; i < len; i++) {
+                    sb.append("  ").append(String.format(Locale.ROOT, "%.6f", vector.getDouble(i)));
+                    if (i < len - 1) sb.append(",");
+                    sb.append("\n");
+                }
+                sb.append("]\n```");
+                sse.textDelta(sb.toString());
+            } catch (Exception e) {
+                sse.textDelta("❌ Embedding failed: " + e.getMessage());
+            }
+
+            finish(sse, "end_turn");
+        } catch (Exception e) {
+            fail(sse, "Embedding error: " + e.getMessage());
+        }
+    }
+
+    // ============================================================
+    //  Логика моделей
     // ============================================================
 
     private static void handleModelCommand(HttpExchange ex, String args) throws IOException {
-        System.out.println("[MODEL] Command: " + args);
-
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -201,33 +242,53 @@ public final class AnthropicMessagesHandler {
             startMsg.put("usage", zeroUsage());
             sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
 
-            List<String> installed = OllamaClient.getInstalledModels();
+            List<OllamaClient.ModelInfo> installed = OllamaClient.getModelsInfo();
             String current = RuntimeState.getActiveModel();
 
             if (args.isEmpty() || args.equalsIgnoreCase("list")) {
                 StringBuilder sb = new StringBuilder();
                 sb.append("**Current active model:** `").append(current).append("`\n\n");
-                sb.append("**Available models in Ollama:**\n");
+                sb.append("| Model Name | Size | Capabilities |\n");
+                sb.append("|---|---|---|\n");
+
                 if (installed.isEmpty()) {
                     sb.append("*No models found or Ollama is unreachable.*");
                 } else {
-                    for (String m : installed) {
-                        sb.append("- `").append(m).append("`");
-                        if (m.equals(current)) sb.append(" (active)");
-                        sb.append("\n");
+                    for (OllamaClient.ModelInfo m : installed) {
+                        String sizeStr = formatSize(m.sizeBytes);
+
+                        // Определяем возможности
+                        List<String> caps = new ArrayList<>();
+                        String lower = m.name.toLowerCase();
+                        if (m.isEmbedding) {
+                            caps.add("emb");
+                        } else {
+                            caps.add("txt");
+                            if (lower.contains("llava") || lower.contains("vision") || lower.contains("bakllava") || lower.contains("moondream")) {
+                                caps.add("img");
+                            }
+                        }
+
+                        sb.append("| `").append(m.name).append("` ");
+                        if (m.name.equals(current)) sb.append("**(active)** ");
+                        sb.append("| ").append(sizeStr).append(" | ").append(String.join(", ", caps)).append(" |\n");
                     }
                 }
                 sse.textDelta(sb.toString());
             } else {
-                // Попытка установить новую модель
                 String newModel = args.trim();
-                if (installed.contains(newModel)) {
-                    RuntimeState.setActiveModel(newModel);
-                    sse.textDelta("✅ Model successfully changed to: `" + newModel + "`");
+                boolean found = installed.stream().anyMatch(m -> m.name.equals(newModel));
+
+                if (found) {
+                    // Если в имени модели есть embed/bert, включаем режим
+                    boolean forceEmb = newModel.toLowerCase().contains("embed") || newModel.toLowerCase().contains("bert");
+                    RuntimeState.setActiveModel(newModel, forceEmb);
+                    sse.textDelta("✅ Model successfully changed to: `" + newModel + "`" +
+                            (RuntimeState.isEmbeddingMode() ? " (Embedding mode)" : ""));
                 } else {
                     sse.textDelta("❌ Model `" + newModel + "` is not installed in Ollama.\n\n**Available models:**\n");
-                    for (String m : installed) {
-                        sse.textDelta("- `" + m + "`\n");
+                    for (OllamaClient.ModelInfo m : installed) {
+                        sse.textDelta("- `" + m.name + "`\n");
                     }
                 }
             }
@@ -235,6 +296,16 @@ public final class AnthropicMessagesHandler {
             finish(sse, "end_turn");
         } catch (Exception e) {
             fail(sse, "Model command failed: " + e.getMessage());
+        }
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes <= 0) return "unknown";
+        double gb = bytes / 1024.0 / 1024.0 / 1024.0;
+        if (gb >= 1.0) {
+            return String.format(Locale.ROOT, "%.2f GB", gb);
+        } else {
+            return String.format(Locale.ROOT, "%.0f MB", gb * 1024);
         }
     }
 
