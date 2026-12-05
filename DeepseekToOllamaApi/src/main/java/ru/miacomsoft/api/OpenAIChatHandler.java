@@ -14,13 +14,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
-/**
- * POST /v1/chat/completions
- * POST /chat/completions
- *
- * Транслирует OpenAI Chat Completions API → Ollama /api/chat и обратно.
- * Использует ту же логику автоподбора моделей (Auto-Alias), что и Anthropic-версия.
- */
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -32,7 +25,7 @@ public final class OpenAIChatHandler {
 
     private record ResolvedModel(String requested, String resolved) {}
 
-    public static void handle(HttpExchange ex) throws IOException {
+    public static void handle(HttpExchange ex) throws IOException { // <--- ОБЯЗАТЕЛЬНО throws IOException
         Http.setCors(ex);
         if (!Http.gate(ex)) return;
         if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -57,8 +50,15 @@ public final class OpenAIChatHandler {
         }
 
         String lastUserText = getLastUserText(req);
-        if (CommandRouter.tryExecute(ex, lastUserText)) {
-            return;
+        if (lastUserText != null) {
+            SseWriter.setOpenAIMode(true);
+            try {
+                if (CommandRouter.tryExecute(ex, lastUserText)) {
+                    return;
+                }
+            } finally {
+                SseWriter.clearOpenAIMode();
+            }
         }
 
         ResolvedModel model = resolveRequestedModel(req);

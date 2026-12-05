@@ -1,5 +1,6 @@
 package ru.miacomsoft.api;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -14,6 +15,20 @@ public class SseWriter {
     private volatile boolean closed = false;
     private int blockIndex = -1;
     private String blockType = null;
+    private String currentModel = "unknown";
+    private String chunkId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    private long created = System.currentTimeMillis() / 1000L;
+
+    // Флаг, чтобы SseWriter знал, в каком формате отвечать (OpenAI или Anthropic)
+    private static final ThreadLocal<Boolean> isOpenAI = ThreadLocal.withInitial(() -> false);
+
+    public static void setOpenAIMode(boolean openai) {
+        isOpenAI.set(openai);
+    }
+
+    public static void clearOpenAIMode() {
+        isOpenAI.remove();
+    }
 
     public SseWriter(OutputStream os) {
         this.os = os;
@@ -28,7 +43,12 @@ public class SseWriter {
         synchronized (lock) {
             if (closed) return;
             try {
-                os.write(("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
+                if (isOpenAI.get()) {
+                    os.write(("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
+                } else {
+                    String type = payload.optString("type", "message");
+                    os.write(("event: " + type + "\ndata: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
+                }
                 os.flush();
             } catch (IOException e) {
                 closed = true;
@@ -46,8 +66,11 @@ public class SseWriter {
         synchronized (lock) {
             if (closed) return;
             try {
-                // По спецификации Anthropic Messages API ping отправляется как событие
-                os.write("event: ping\ndata: {\"type\":\"ping\"}\n\n".getBytes(StandardCharsets.UTF_8));
+                if (isOpenAI.get()) {
+                    os.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    os.write("event: ping\ndata: {\"type\":\"ping\"}\n\n".getBytes(StandardCharsets.UTF_8));
+                }
                 os.flush();
             } catch (IOException e) {
                 closed = true;
@@ -57,14 +80,24 @@ public class SseWriter {
     }
 
     public void startMessage(String modelName) {
+        this.currentModel = modelName;
+        if (isOpenAI.get()) return; // OpenAI не отправляет message_start в начале
+
         JSONObject startMsg = new JSONObject();
         startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+        startMsg.put("type", "message");
+        startMsg.put("role", "assistant");
+        startMsg.put("content", new JSONArray());
         startMsg.put("model", modelName);
+        startMsg.put("stop_reason", JSONObject.NULL);
+        startMsg.put("stop_sequence", JSONObject.NULL);
         startMsg.put("usage", zeroUsage());
+
         event(new JSONObject().put("type", "message_start").put("message", startMsg));
     }
 
     private void ensureBlock(String type, JSONObject contentBlock) {
+        if (isOpenAI.get()) return;
         if (blockType != null && blockType.equals(type)) return;
         closeCurrentBlock();
         blockIndex++;
@@ -76,12 +109,17 @@ public class SseWriter {
     }
 
     public void closeCurrentBlock() {
+        if (isOpenAI.get()) return;
         if (blockType == null) return;
         event(new JSONObject().put("type", "content_block_stop").put("index", blockIndex));
         blockType = null;
     }
 
     public void thinkingDelta(String text) {
+        if (isOpenAI.get()) {
+            textDelta(text);
+            return;
+        }
         if (closed) return;
         ensureBlock("thinking", new JSONObject().put("type", "thinking").put("thinking", ""));
         event(new JSONObject()
@@ -92,6 +130,18 @@ public class SseWriter {
 
     public void textDelta(String text) {
         if (closed) return;
+        if (isOpenAI.get()) {
+            JSONObject delta = new JSONObject().put("content", text);
+            JSONObject choice = new JSONObject().put("index", 0).put("delta", delta).put("finish_reason", JSONObject.NULL);
+            JSONObject payload = new JSONObject()
+                    .put("id", chunkId)
+                    .put("object", "chat.completion.chunk")
+                    .put("created", created)
+                    .put("model", currentModel)
+                    .put("choices", new JSONArray().put(choice));
+            event(payload);
+            return;
+        }
         ensureBlock("text", new JSONObject().put("type", "text").put("text", ""));
         event(new JSONObject()
                 .put("type", "content_block_delta")
@@ -102,14 +152,36 @@ public class SseWriter {
     public void finish(String stopReason) {
         if (closed) return;
         try {
-            closeCurrentBlock();
-            event(new JSONObject()
-                    .put("type", "message_delta")
-                    .put("delta", new JSONObject()
-                            .put("stop_reason", stopReason)
-                            .put("stop_sequence", JSONObject.NULL))
-                    .put("usage", zeroUsage()));
-            event(new JSONObject().put("type", "message_stop"));
+            if (isOpenAI.get()) {
+                JSONObject delta = new JSONObject();
+                JSONObject choice = new JSONObject()
+                        .put("index", 0)
+                        .put("delta", delta)
+                        .put("finish_reason", "stop");
+                JSONObject payload = new JSONObject()
+                        .put("id", chunkId)
+                        .put("object", "chat.completion.chunk")
+                        .put("created", created)
+                        .put("model", currentModel)
+                        .put("choices", new JSONArray().put(choice));
+                event(payload);
+                synchronized (lock) {
+                    if (!closed) {
+                        os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                        os.flush();
+                    }
+                }
+            } else {
+                closeCurrentBlock();
+                event(new JSONObject()
+                        .put("type", "message_delta")
+                        .put("delta", new JSONObject()
+                                .put("stop_reason", stopReason)
+                                .put("stop_sequence", JSONObject.NULL))
+                        .put("usage", zeroUsage()));
+                event(new JSONObject().put("type", "message_stop"));
+            }
+        } catch (IOException ignored) {
         } finally {
             close();
         }
@@ -118,26 +190,26 @@ public class SseWriter {
     public void fail(String msg) {
         if (closed) return;
         try {
-            // 1. Anthropic-совместимое событие ошибки
-            JSONObject err = new JSONObject();
-            err.put("type", "api_error");
-            err.put("message", msg == null ? "stream error" : msg);
-            JSONObject payload = new JSONObject();
-            payload.put("type", "error");
-            payload.put("error", err);
-            event(payload);
-
-            // 2. Закрываем текущий блок, если он был открыт
-            closeCurrentBlock();
-
-            // 3. Завершающие события (чтобы клиент не уходил в ретраи)
-            event(new JSONObject()
-                    .put("type", "message_delta")
-                    .put("delta", new JSONObject()
-                            .put("stop_reason", "end_turn")
-                            .put("stop_sequence", JSONObject.NULL))
-                    .put("usage", zeroUsage()));
-            event(new JSONObject().put("type", "message_stop"));
+            if (isOpenAI.get()) {
+                JSONObject err = new JSONObject().put("message", msg).put("type", "api_error");
+                event(new JSONObject().put("error", err));
+                synchronized (lock) {
+                    if (!closed) {
+                        os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                        os.flush();
+                    }
+                }
+            } else {
+                JSONObject err = new JSONObject().put("type", "api_error").put("message", msg);
+                event(new JSONObject().put("type", "error").put("error", err));
+                closeCurrentBlock();
+                event(new JSONObject()
+                        .put("type", "message_delta")
+                        .put("delta", new JSONObject().put("stop_reason", "end_turn").put("stop_sequence", JSONObject.NULL))
+                        .put("usage", zeroUsage()));
+                event(new JSONObject().put("type", "message_stop"));
+            }
+        } catch (IOException ignored) {
         } finally {
             close();
         }
