@@ -1,15 +1,48 @@
 {
-  // Порт прослушивания (1-65535). Некорректное значение → 8082.
+  // Порт прослушивания (1-65535). Некорректное → 8082.
   "port": 8082,
 
   // Базовый URL Ollama (без завершающего слэша).
-  "ollama_url": "http://192.168.15.126:11434",
+  "ollama_url": "http://192.168.131.221:11434",
 
   // Предпочтительная модель. Если её нет в /api/tags —
   // берётся DEFAULT_MODEL, иначе первая доступная.
-  "model": "gpt-oss:20b",
+  "model": "deepseek-r1:8b",
 
   // Допустимые API-ключи (x-api-key или Authorization: Bearer).
   // Пустой массив = принимать любой непустой ключ.
-  "api_keys": []
+  "api_keys": [],
+
+  // Разрешить reasoning-моделям (deepseek-r1, qwq, …) думать.
+  // Если false — Ollama получит "think": false и не будет
+  // генерировать блоки рассуждений.
+  "think": true,
+
+  // Лимит оперативной памяти (в МБ) для хранения загруженных файлов.
+  // Если суммарный объём файлов превысит лимит, новые загрузки
+  // будут отклоняться с ошибкой 507.
+  "max_file_storage_mb": 256,
+
+  // Расширения (без точки), содержимое которых инлайнится
+  // в content при отправке document-вложения в Ollama.
+  //   []       — не инлайнить ничего (только имя файла маркером)
+  //   ["bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
+  /*
+    , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
+    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less"
+    , "log", "markdown", "md", "mjs", "mod", "php", "properties", "py"
+    , "py3", "rb", "rs", "scala", "scss", "sh", "sql", "swift"
+    , "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml", "yml"
+    , "zsh"]
+    */
+  //   ["*"]    — инлайнить любой файл как UTF-8
+  "inline_extensions": [
+    "bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
+    , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
+    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less"
+    , "log", "markdown", "md", "mjs", "mod", "php", "properties", "py"
+    , "py3", "rb", "rs", "scala", "scss", "sh", "sql", "swift"
+    , "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml", "yml"
+    , "zsh"
+  ]
 }

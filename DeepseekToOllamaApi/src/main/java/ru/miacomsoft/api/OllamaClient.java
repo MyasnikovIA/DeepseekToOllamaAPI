@@ -1,5 +1,6 @@
 package ru.miacomsoft.api;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -12,13 +13,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * HTTP-клиент к Ollama upstream. Базовый URL берётся из AppConfig.current().ollamaUrl
- * при каждом запросе — позволяет поменять адрес через config.json.
- *
- *   GET  /api/tags  — список моделей
- *   POST /api/chat  — NDJSON-стрим, каждая строка в onLine()
+ * HTTP-клиент к Ollama upstream.
+ * Базовый URL берётся из AppConfig.current().ollamaUrl.
  */
 final class OllamaClient {
 
@@ -57,6 +57,30 @@ final class OllamaClient {
                     + ": " + resp.body());
         }
         return new JSONObject(resp.body());
+    }
+
+    /**
+     * Возвращает список имён установленных моделей.
+     * Используется для команды "model: list" в чате.
+     */
+    public static List<String> getInstalledModels() {
+        List<String> names = new ArrayList<>();
+        try {
+            JSONObject tags = tags();
+            JSONArray models = tags.optJSONArray("models");
+            if (models != null) {
+                for (int i = 0; i < models.length(); i++) {
+                    JSONObject m = models.optJSONObject(i);
+                    if (m != null) {
+                        String name = m.optString("name", "");
+                        if (!name.isEmpty()) names.add(name);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("[OllamaClient] failed to fetch models: " + e.getMessage());
+        }
+        return names;
     }
 
     // ============================================================

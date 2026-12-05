@@ -10,27 +10,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 
-/**
- * Точка входа прокси.
- *
- * Конфигурация (порт, ollama_url, model, api_keys) загружается из
- * config.json (см. AppConfig). Путь можно задать:
- *   -Dconfig=<path>  или первым аргументом командной строки.
- * Если файла нет — встроенные значения (порт 8082, локальная Ollama и т.д.).
- *
- * При старте печатает список моделей Ollama и выбранную модель:
- *   1) config.json → model, если такая есть в /api/tags;
- *   2) -Dollama.model=<name>, если такая есть в /api/tags;
- *   3) DEFAULT_MODEL, если есть;
- *   4) первая модель из /api/tags;
- *   5) config.json → model (или DEFAULT_MODEL), если /api/tags недоступен.
- */
 public class Main {
 
     private static volatile String cachedModel = null;
 
     public static void main(String[] args) throws Exception {
-        // ---------- 0) конфиг ----------
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
 
@@ -43,15 +27,15 @@ public class Main {
                 : cfg.apiKeys.size() + " key(s)"));
         System.out.println();
 
-        // ---------- 1) напечатать список моделей ----------
         List<String> installed = listInstalledModels(cfg.ollamaUrl);
 
-        // ---------- 2) выбрать модель ----------
         cachedModel = chooseModel(installed, cfg.model);
         System.out.println("[Main] selected model: " + cachedModel);
         System.out.println();
 
-        // ---------- 3) старт сервера ----------
+        // Инициализируем RuntimeState выбранной моделью
+        RuntimeState.setActiveModel(cachedModel);
+
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
         AnthropicRouter.register(server);
@@ -60,13 +44,6 @@ public class Main {
         System.out.println("[Main] ready");
     }
 
-    /**
-     * Выбор модели:
-     *   1) config.model  (или -Dollama.model=), если есть в /api/tags;
-     *   2) DEFAULT_MODEL, если есть в /api/tags;
-     *   3) первая из /api/tags;
-     *   4) config.model (или DEFAULT_MODEL), если /api/tags недоступен.
-     */
     private static String chooseModel(List<String> installed, String preferred) {
         String explicit = System.getProperty("ollama.model");
         boolean hasExplicitFlag = explicit != null && !explicit.isBlank();
@@ -101,10 +78,6 @@ public class Main {
         return first;
     }
 
-    /**
-     * Возвращает имена моделей из /api/tags. При ошибке — печатает и
-     * возвращает пустой список.
-     */
     private static List<String> listInstalledModels(String ollamaUrl) {
         List<String> names = new ArrayList<>();
         try {
@@ -112,8 +85,6 @@ public class Main {
             JSONArray models = tags.optJSONArray("models");
             if (models == null || models.length() == 0) {
                 System.out.println("[Main] Ollama: моделей не найдено (пустой /api/tags)");
-                System.out.println("[Main] подсказка: `ollama pull llama3.1` на сервере "
-                        + ollamaUrl);
                 return names;
             }
 
@@ -153,21 +124,14 @@ public class Main {
                     }
                     if (d.length() > 0) line.append("  [").append(d).append("]");
                 }
-
                 System.out.println(line);
             }
         } catch (Exception e) {
             System.out.println("[Main] /api/tags failed: " + e.getMessage());
-            System.out.println("[Main] проверьте, что Ollama запущен: " + ollamaUrl);
         }
         return names;
     }
 
-    /**
-     * Имя модели для запросов /api/chat. Возвращает уже выбранную при старте
-     * модель (cachedModel). Оставлено для обратной совместимости — новые
-     * обработчики читают AppConfig.current().model напрямую.
-     */
     public static String resolveModelName() {
         if (cachedModel != null) return cachedModel;
         cachedModel = AppConfig.current().model;

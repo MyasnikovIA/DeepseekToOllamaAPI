@@ -23,11 +23,10 @@ import java.util.regex.Pattern;
  *
  * ПОДДЕРЖКА КОМАНД:
  *   - "sh:" / "cmd:" — выполнение консольной команды.
- *   - "url:"         — загрузка контента по ссылке. Если это картинка,
- *                      в историю пишется Markdown-тег ![Image](url),
- *                      а при следующем запросе к Ollama картинка
- *                      автоматически скачивается, кодируется в BASE64
- *                      и передаётся в images[].
+ *   - "sh: kill"     — принудительная остановка текущей запущенной команды.
+ *   - "url:"         — загрузка контента по ссылке.
+ *   - "model: list"  — список установленных моделей.
+ *   - "model: <имя>" — переключение активной модели (без изменения config.json).
  */
 public final class AnthropicMessagesHandler {
 
@@ -84,6 +83,11 @@ public final class AnthropicMessagesHandler {
                 handleUrlFetch(ex, url);
                 return;
             }
+            if (lower.startsWith("model:")) {
+                String args = trimmed.substring(6).trim();
+                handleModelCommand(ex, args);
+                return;
+            }
         }
 
         // ---------- 1b) флаг thinking ----------
@@ -108,7 +112,8 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        String modelName = AppConfig.current().model;
+        // Берем актуальную модель из RuntimeState
+        String modelName = RuntimeState.getActiveModel();
 
         System.out.println("[MSG] in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
@@ -174,11 +179,70 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
+    //  Логика смены и просмотра моделей (model:)
+    // ============================================================
+
+    private static void handleModelCommand(HttpExchange ex, String args) throws IOException {
+        System.out.println("[MODEL] Command: " + args);
+
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            JSONObject startMsg = new JSONObject();
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            startMsg.put("model", "system");
+            startMsg.put("usage", zeroUsage());
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
+
+            List<String> installed = OllamaClient.getInstalledModels();
+            String current = RuntimeState.getActiveModel();
+
+            if (args.isEmpty() || args.equalsIgnoreCase("list")) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("**Current active model:** `").append(current).append("`\n\n");
+                sb.append("**Available models in Ollama:**\n");
+                if (installed.isEmpty()) {
+                    sb.append("*No models found or Ollama is unreachable.*");
+                } else {
+                    for (String m : installed) {
+                        sb.append("- `").append(m).append("`");
+                        if (m.equals(current)) sb.append(" (active)");
+                        sb.append("\n");
+                    }
+                }
+                sse.textDelta(sb.toString());
+            } else {
+                // Попытка установить новую модель
+                String newModel = args.trim();
+                if (installed.contains(newModel)) {
+                    RuntimeState.setActiveModel(newModel);
+                    sse.textDelta("✅ Model successfully changed to: `" + newModel + "`");
+                } else {
+                    sse.textDelta("❌ Model `" + newModel + "` is not installed in Ollama.\n\n**Available models:**\n");
+                    for (String m : installed) {
+                        sse.textDelta("- `" + m + "`\n");
+                    }
+                }
+            }
+
+            finish(sse, "end_turn");
+        } catch (Exception e) {
+            fail(sse, "Model command failed: " + e.getMessage());
+        }
+    }
+
+    // ============================================================
     //  Логика выполнения системных команд (sh: / cmd:)
     // ============================================================
 
     private static void handleSystemCommand(HttpExchange ex, String command) throws IOException {
-        // Перехват команды остановки
         if (command.equalsIgnoreCase("kill") || command.equalsIgnoreCase("stop")) {
             CommandExecutor.killCurrent();
         }
@@ -204,7 +268,6 @@ public final class AnthropicMessagesHandler {
                 sse.textDelta("```text\n[Previous process killed]\n```");
             } else {
                 sse.textDelta("```bash\n");
-                // Передаем лямбду () -> sse.closed, чтобы CommandExecutor знал, когда остановиться
                 CommandExecutor.execute(command, CMD_TIMEOUT_SECONDS, sse::textDelta, () -> sse.closed);
                 sse.textDelta("\n```");
             }
@@ -240,10 +303,8 @@ public final class AnthropicMessagesHandler {
             UrlFetcher.Result res = UrlFetcher.fetch(url);
 
             if (res.base64Image != null) {
-                // Это картинка — отдаем клиенту markdown-тег
                 sse.textDelta("![Image](" + url + ")");
             } else if (res.text != null) {
-                // Это текст — оборачиваем в блок кода, чтобы не ломать верстку
                 sse.textDelta("```text\n" + res.text + "\n```");
             } else {
                 sse.textDelta("Failed to load content from: " + url);
@@ -255,9 +316,10 @@ public final class AnthropicMessagesHandler {
         }
     }
 
-    /**
-     * Достаёт текстовое содержимое ПОСЛЕДНЕГО сообщения с ролью "user".
-     */
+    // ============================================================
+    //  Вспомогательные методы (без изменений)
+    // ============================================================
+
     private static String getLastUserText(JSONObject req) {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) return null;
@@ -286,21 +348,16 @@ public final class AnthropicMessagesHandler {
         return null;
     }
 
-    /**
-     * Ищет в тексте ссылки на картинки (из markdown или префикса url:)
-     */
     private static List<String> extractUrlsFromText(String text) {
         List<String> urls = new ArrayList<>();
         if (text == null || text.isEmpty()) return urls;
 
-        // Markdown картинки
         Pattern p1 = Pattern.compile("!\\[.*?\\]\\((https?://[^\\)]+)\\)");
         Matcher m1 = p1.matcher(text);
         while (m1.find()) {
             urls.add(m1.group(1));
         }
 
-        // Прямые url: (на случай, если в истории остался старый запрос)
         if (text.trim().toLowerCase().startsWith("url:")) {
             String u = text.trim().substring(4).trim();
             if (u.startsWith("http")) urls.add(u);
@@ -308,10 +365,6 @@ public final class AnthropicMessagesHandler {
 
         return urls;
     }
-
-    // ============================================================
-    //  SSE финализация и разбор (без изменений)
-    // ============================================================
 
     private static void finish(SseWriter sse, String ollamaDoneReason) {
         if (sse.closed) return;
@@ -392,7 +445,6 @@ public final class AnthropicMessagesHandler {
         int startIdx = computeWindowStart(history);
         out.omittedCount = startIdx;
 
-        // ---------- system ----------
         StringBuilder systemFull = new StringBuilder();
         if (!systemText.isEmpty()) systemFull.append(systemText);
         if (startIdx > 0) {
@@ -413,7 +465,6 @@ public final class AnthropicMessagesHandler {
                     .put("content", systemFull.toString()));
         }
 
-        // ---------- messages[] ----------
         for (int i = startIdx; i < history.size(); i++) {
             JSONObject m = history.get(i);
             String role = m.optString("role", "");
@@ -455,7 +506,6 @@ public final class AnthropicMessagesHandler {
 
                 JSONArray images = collectImages(m);
 
-                // --- NEW: Извлекаем картинки из текста (url:) ---
                 List<String> urls = extractUrlsFromText(text);
                 for (String u : urls) {
                     UrlFetcher.Result res = UrlFetcher.fetch(u);

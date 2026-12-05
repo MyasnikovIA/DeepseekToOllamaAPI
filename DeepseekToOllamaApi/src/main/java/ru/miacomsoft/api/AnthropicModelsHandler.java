@@ -9,12 +9,7 @@ import java.io.IOException;
 /**
  * GET /models
  *
- * Проект 1 вызывает этот эндпоинт из verifyApiKey() при сохранении API Key.
- * Ключ проверяется по AppConfig.current().apiKeys — если список пуст,
- * принимается любой непустой ключ (см. Auth).
- *
- * Имя модели берём из AppConfig.model (выбрана при старте: явная из
- * config.json / флаг -Dollama.model / DEFAULT_MODEL / первая из /api/tags).
+ * Возвращает активную модель, которая сейчас установлена в RuntimeState.
  */
 public final class AnthropicModelsHandler {
 
@@ -31,7 +26,8 @@ public final class AnthropicModelsHandler {
         }
 
         JSONObject model = new JSONObject();
-        model.put("id", AppConfig.current().model);
+        // Читаем активную модель из RuntimeState, а не из конфига
+        model.put("id", RuntimeState.getActiveModel());
         model.put("object", "model");
         model.put("created", 0L);
         model.put("owned_by", "miacomsoft-proxy");
