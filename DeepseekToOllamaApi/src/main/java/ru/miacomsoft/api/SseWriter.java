@@ -9,7 +9,6 @@ import java.util.UUID;
 
 /**
  * Единый писатель SSE-событий в формате, ожидаемом Anthropic Messages API.
- * Используется как обычным чатом, так и всеми командами (HelpCommand, ShCommand, ...).
  */
 public class SseWriter {
 
@@ -41,7 +40,6 @@ public class SseWriter {
         }
     }
 
-    /** Отправляет событие message_start с указанным именем модели. */
     public void startMessage(String modelName) {
         JSONObject startMsg = new JSONObject();
         startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
@@ -102,15 +100,34 @@ public class SseWriter {
         }
     }
 
-    /** Отправляет error-событие и закрывает поток. */
+    /**
+     * Отправляет корректное Anthropic-событие ошибки, за которым следуют
+     * message_delta и message_stop, чтобы клиент (deepseek-harness) не уходил
+     * в бесконечные ретраи и корректно завершал ход.
+     */
     public void fail(String msg) {
         if (closed) return;
         try {
+            // 1. Anthropic-совместимое событие ошибки
             JSONObject err = new JSONObject();
+            err.put("type", "api_error");
             err.put("message", msg == null ? "stream error" : msg);
             JSONObject payload = new JSONObject();
+            payload.put("type", "error");
             payload.put("error", err);
             event(payload);
+
+            // 2. Закрываем текущий блок, если он был открыт
+            closeCurrentBlock();
+
+            // 3. Завершающие события (иначе клиент думает, что стрим оборвался)
+            event(new JSONObject()
+                    .put("type", "message_delta")
+                    .put("delta", new JSONObject()
+                            .put("stop_reason", "end_turn")
+                            .put("stop_sequence", JSONObject.NULL))
+                    .put("usage", zeroUsage()));
+            event(new JSONObject().put("type", "message_stop"));
         } finally {
             close();
         }

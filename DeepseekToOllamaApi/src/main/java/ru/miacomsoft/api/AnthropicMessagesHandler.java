@@ -148,7 +148,9 @@ public final class AnthropicMessagesHandler {
                     try {
                         JSONObject chunk = new JSONObject(line);
                         if (chunk.has("error")) {
-                            sse.fail(chunk.optString("error", "unknown error"));
+                            String err = chunk.optString("error", "unknown error");
+                            Log.error(LogSubsystem.MSG, "Ollama error chunk: " + err);
+                            sse.fail(err);
                             return;
                         }
                         boolean done = chunk.optBoolean("done", false);
@@ -164,27 +166,38 @@ public final class AnthropicMessagesHandler {
                             sse.finish(toAnthropicStopReason(chunk.optString("done_reason", "stop")));
                         }
                     } catch (Exception e) {
+                        Log.error(LogSubsystem.MSG, "parse chunk failed: " + e.getMessage() + " | raw line: " + line);
                         sse.fail("parse chunk failed: " + e.getMessage());
                     }
                 }
-                @Override public void onEnd() {
-                    sse.finish("end_turn");
+
+                @Override
+                public void onEnd() {
+                    if (!sse.isClosed()) {
+                        // Если Ollama закрыла стрим без финального done:true
+                        Log.warn(LogSubsystem.MSG, "Ollama stream ended without 'done:true' chunk (model=" + model.resolved() + ")");
+                        sse.finish("end_turn");
+                    }
                 }
-                @Override public void onError(Throwable t) {
-                    sse.fail(t.getMessage() == null ? t.toString() : t.getMessage());
+
+                @Override
+                public void onError(Throwable t) {
+                    String err = t.getMessage() == null ? t.toString() : t.getMessage();
+                    Log.error(LogSubsystem.MSG, "Ollama stream error (model=" + model.resolved() + "): " + err);
+                    if (t.getCause() != null) {
+                        Log.error(LogSubsystem.MSG, "Caused by: " + t.getCause().getMessage());
+                    }
+                    sse.fail(err);
                 }
             });
         } catch (Exception e) {
+            Log.error(LogSubsystem.MSG, "Failed to send to Ollama: " + e.getMessage());
             sse.fail("send to ollama failed: " + e.getMessage());
         }
     }
 
     /**
-     * Определяет пару (requested, resolved):
-     *   1. "model" из тела → если есть в Ollama, используем как есть.
-     *   2. Если нет → пытаемся найти аналог через findAutoAlias.
-     *   3. Если не нашли → fallback на RuntimeState.getActiveModel().
-     *   4. "model" в теле нет → RuntimeState.getActiveModel().
+     * Определяет пару (requested, resolved).
      */
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
@@ -228,7 +241,6 @@ public final class AnthropicMessagesHandler {
         if (installed.isEmpty()) return null;
         String lower = requested.toLowerCase(Locale.ROOT);
 
-        // Исключаем embedding-модели из чата
         List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
         for (OllamaClient.ModelInfo info : installed) {
             if (!info.isEmbedding) chatModels.add(info);
@@ -350,7 +362,7 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Вспомогательные методы (без изменений)
+    //  Вспомогательные методы
     // ============================================================
 
     private static String getLastUserText(JSONObject req) {
