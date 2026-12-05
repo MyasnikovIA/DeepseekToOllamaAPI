@@ -41,7 +41,8 @@ public final class CommandRouter {
             new ReadDirCommand(),
             new CurlCommand(),
             new ExecCommand(),
-            new ShowCommand()
+            new ShowCommand(),
+            new GrepCommand()
     );
 
     private CommandRouter() {}

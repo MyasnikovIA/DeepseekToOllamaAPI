@@ -5,29 +5,16 @@ import org.json.JSONObject;
 import ru.miacomsoft.api.commands.CommandRouter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
-/**
- * Оркестратор цикла «ответ LLM → [FETCH] директивы → дозагрузка контекста
- * → повторный ответ LLM».
- *
- * Изменения в части 9.3:
- *   - добавлен параметр preStarted: true означает, что handler уже вызвал
- *     sse.startMessage(...) и стримил вывод visible-экспандера (exec:/show:);
- *     оркестратор в этом случае НЕ вызывает startMessage повторно.
- *   - при исполнении директив используется tryExpandContext(..., sink=sse::textDelta),
- *     поэтому [FETCH] exec:/show: стримят в чат в реальном времени.
- *   - для директив, чей результат уже обёрнут в ===…START/END===, внешняя
- *     обёртка "=== directive ===" не добавляется (избегаем двойных заголовков).
- */
 public final class FetchOrchestrator {
 
     public static final class Result {
         public final boolean completed;
         public final String error;
         public final int iterations;
-
         private Result(boolean completed, String error, int iterations) {
             this.completed = completed;
             this.error = error;
@@ -39,20 +26,21 @@ public final class FetchOrchestrator {
 
     private FetchOrchestrator() {}
 
-    /** Обратная совместимость: preStarted=false. */
     public static Result run(
             JSONArray initialMessages,
+            JSONArray tools,
             String ollamaModel,
             String displayModel,
             boolean think,
             SseWriter sse,
             BooleanSupplier isClosed
     ) {
-        return run(initialMessages, ollamaModel, displayModel, think, sse, isClosed, false);
+        return run(initialMessages, tools, ollamaModel, displayModel, think, sse, isClosed, false);
     }
 
     public static Result run(
             JSONArray initialMessages,
+            JSONArray tools,
             String ollamaModel,
             String displayModel,
             boolean think,
@@ -96,16 +84,17 @@ public final class FetchOrchestrator {
                     return new Result(false, "cancelled", iter);
                 }
 
-                Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
-                        + ": sending " + history.length() + " messages to Ollama");
-
                 JSONObject ollamaReq = new JSONObject();
                 ollamaReq.put("model", ollamaModel);
                 ollamaReq.put("messages", history);
                 ollamaReq.put("stream", true);
                 ollamaReq.put("think", think);
+                if (tools != null && tools.length() > 0) {
+                    ollamaReq.put("tools", tools);
+                }
 
                 final StringBuilder answerSb = new StringBuilder();
+                final List<LlmToolCall> nativeToolCalls = new ArrayList<>();
                 final String[] streamError = {null};
 
                 try {
@@ -128,6 +117,10 @@ public final class FetchOrchestrator {
                                     if (!content.isEmpty()) {
                                         answerSb.append(content);
                                         sse.textDelta(content);
+                                    }
+                                    JSONArray tcArr = msg.optJSONArray("tool_calls");
+                                    if (tcArr != null) {
+                                        nativeToolCalls.addAll(LlmToolCall.parseOllama(tcArr));
                                     }
                                 }
                             } catch (Exception e) {
@@ -159,9 +152,27 @@ public final class FetchOrchestrator {
                 String answer = answerSb.toString();
                 List<LlmFetchDirective> directives = LlmFetchDirective.parse(answer);
 
+                // Добавляем текстовые tool-call'ы (как в Hermes)
+                List<LlmToolCall> textTools = LlmToolCall.parseText(answer);
+                for (LlmToolCall tc : textTools) {
+                    String dir = tc.toDirective();
+                    if (dir != null) {
+                        directives.add(LlmFetchDirective.of(dir));
+                        Log.info(LogSubsystem.MSG, "text tool-call parsed: " + tc.name + " -> " + dir);
+                    }
+                }
+
+                // Добавляем нативные tool-call'ы (если Ollama вернула)
+                for (LlmToolCall tc : nativeToolCalls) {
+                    String dir = tc.toDirective();
+                    if (dir != null) {
+                        directives.add(LlmFetchDirective.of(dir));
+                        Log.info(LogSubsystem.MSG, "native tool-call parsed: " + tc.name + " -> " + dir);
+                    }
+                }
+
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
-                        + ": answer=" + answer.length() + " chars, directives=" + directives.size()
-                        + ", allowFetch=" + allowFetch + ", iter=" + iter + "/" + maxIter);
+                        + ": answer=" + answer.length() + " chars, directives=" + directives.size());
 
                 if (directives.isEmpty() || !allowFetch || iter >= maxIter) {
                     sse.finish("end_turn");
@@ -195,8 +206,6 @@ public final class FetchOrchestrator {
                     sse.textDelta("  ⏳ " + d.directive() + "\n");
 
                     try {
-                        // fromLlm=true → проверка allowedForLlm();
-                        // sink=sse::textDelta → exec:/show: стримят вывод в чат.
                         String expanded = CommandRouter.tryExpandContext(
                                 d.directive(), true, sse::textDelta);
                         if (expanded == null) {
@@ -204,9 +213,6 @@ public final class FetchOrchestrator {
                         }
                         sse.textDelta("  ✅ Got " + expanded.length() + " chars\n");
 
-                        // У exec:/show: блок уже оформлен в ===…START/END===;
-                        // для read:/readdir:/curl: тоже (FILE/CURL). Внешняя
-                        // обёртка "=== directive ===" была бы избыточной — пропускаем.
                         if (expanded.startsWith("===")) {
                             refineContent.append(expanded).append("\n\n");
                         } else {

@@ -12,12 +12,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * POST /v1/chat/completions  (OpenAI-совместимый)
- *
- * Изменения в части 9.3: аналогично AnthropicMessagesHandler — visible-путь
- * (exec:/show:) открывает SSE, стримит вывод, потом оркестратор с preStarted=true.
- */
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -55,13 +49,10 @@ public final class OpenAIChatHandler {
 
         String lastUserText = getLastUserText(req);
 
-        // ---------- 1) МОДЕЛЬ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
-        // ---------- 2) VISIBLE-ПУТЬ ----------
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
-        // ---------- 3) НЕВИДИМЫЙ ЭКСПАНДЕР ----------
         if (!visiblePath && lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -80,7 +71,6 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // ---------- 4) ТЕРМИНАЛЬНЫЕ КОМАНДЫ ----------
         if (!visiblePath && lastUserText != null) {
             SseWriter.setOpenAIMode(true);
             try {
@@ -92,7 +82,6 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // ---------- 5) СБОРКА messages ДЛЯ OLLAMA ----------
         JSONArray ollamaMessages = new JSONArray();
         boolean systemHandled = false;
         JSONArray src = req.optJSONArray("messages");
@@ -123,13 +112,15 @@ public final class OpenAIChatHandler {
             }
         }
 
+        JSONArray tools = req.optJSONArray("tools");
+
         boolean think = AppConfig.current().think && req.optBoolean("think", false);
 
         Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
+                + ", tools=" + (tools == null ? 0 : tools.length())
                 + ", think=" + think + ", model=" + model.resolved()
                 + ", visiblePath=" + visiblePath);
 
-        // ---------- 6) SSE ----------
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -151,7 +142,6 @@ public final class OpenAIChatHandler {
                     String newContent = query.isEmpty() ? expanded : expanded + "\n\n" + query;
                     replaceLastUserContent(req, newContent);
 
-                    // Пересобираем messages с учётом обновлённого последнего user
                     JSONArray updated = new JSONArray();
                     boolean sysDone = false;
                     JSONArray src2 = req.optJSONArray("messages");
@@ -192,6 +182,7 @@ public final class OpenAIChatHandler {
 
             FetchOrchestrator.Result res = FetchOrchestrator.run(
                     ollamaMessages,
+                    tools,
                     model.resolved(),
                     model.requested(),
                     think,

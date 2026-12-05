@@ -31,6 +31,14 @@ public final class LlmFetchDirective {
         this.directive = directive;
     }
 
+    /** Публичная фабрика для создания директивы из кода (например, из tool-call). */
+    public static LlmFetchDirective of(String directive) {
+        if (directive == null || directive.isBlank()) {
+            throw new IllegalArgumentException("empty directive");
+        }
+        return new LlmFetchDirective("[FETCH] " + directive.trim(), directive.trim());
+    }
+
     public String rawLine()   { return rawLine; }
     public String directive() { return directive; }
 

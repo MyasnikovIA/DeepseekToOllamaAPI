@@ -177,12 +177,13 @@ public final class AnthropicMessagesHandler {
         try {
             FetchOrchestrator.Result res = FetchOrchestrator.run(
                     parsed.ollamaMessages,
+                    req.optJSONArray("tools"), // <-- ДОБАВИТЬ ЭТУ СТРОКУ
                     model.resolved(),
                     model.requested(),
                     think,
                     sse,
                     sse::isClosed,
-                    visiblePath);   // preStarted = visiblePath
+                    visiblePath);
             Log.info(LogSubsystem.MSG, "orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
                     + ", error=" + (res.error == null ? "<none>" : res.error));
