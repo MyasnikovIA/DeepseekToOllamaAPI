@@ -34,9 +34,22 @@ public class CommandExecutor {
 
     public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
         List<String> cmdList;
+        Charset cs = StandardCharsets.UTF_8;
+
         if (isWindows()) {
-            cmdList = List.of("cmd.exe", "/c", command);
+            // Принудительно переключаем консоль Windows на UTF-8
+            cmdList = List.of("cmd.exe", "/c", "chcp 65001 >nul & " + command);
+
+            // Если Java-машина запущена в консоли, берем оттуда, иначе UTF-8
+            String nativeEnc = System.getProperty("native.encoding");
+            if (nativeEnc != null && !nativeEnc.isEmpty()) {
+                try {
+                    // Но принудительно ставим UTF-8, так как мы сделали chcp 65001
+                    cs = StandardCharsets.UTF_8;
+                } catch (Exception ignored) {}
+            }
         } else {
+            // В Linux и macOS стандарт по умолчанию - UTF-8
             cmdList = List.of("/bin/sh", "-c", command);
         }
 
@@ -46,16 +59,6 @@ public class CommandExecutor {
             Process process = pb.start();
 
             currentProcess = process;
-
-            Charset cs = StandardCharsets.UTF_8;
-            if (isWindows()) {
-                String enc = System.getProperty("sun.stdout.encoding");
-                if (enc != null && !enc.isEmpty()) {
-                    try { cs = Charset.forName(enc); } catch (Exception ignored) {}
-                } else {
-                    cs = Charset.defaultCharset();
-                }
-            }
 
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), cs))) {
                 char[] buf = new char[1024];
