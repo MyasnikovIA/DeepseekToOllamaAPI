@@ -16,7 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-final class OllamaClient {
+public final class OllamaClient {
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -63,6 +63,7 @@ final class OllamaClient {
 
     /**
      * Возвращает расширенную информацию о моделях.
+     * Публичный — используется ModelCommand из подпакета commands.
      */
     public static List<ModelInfo> getModelsInfo() {
         List<ModelInfo> list = new ArrayList<>();
@@ -85,7 +86,6 @@ final class OllamaClient {
                         String lowerName = info.name.toLowerCase();
                         String lowerFam = info.family != null ? info.family.toLowerCase() : "";
 
-                        // Модель считается эмбеддинговой, если в имени или семействе есть embed/bert
                         info.isEmbedding = lowerName.contains("embed") || lowerName.contains("bert")
                                 || lowerFam.contains("bert");
 
@@ -103,19 +103,14 @@ final class OllamaClient {
     //  POST /api/embed (или /api/embeddings)
     // ============================================================
 
-    /**
-     * Получает векторное представление (embedding) для текста.
-     */
     public static JSONArray embed(String model, String text) throws IOException, InterruptedException {
         JSONObject body = new JSONObject();
         body.put("model", model);
-        // В новых версиях Ollama используется "input", в старых "prompt"
-        // Попробуем сначала новый формат, если не выйдет - старый.
         body.put("input", text);
 
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(base() + "/api/embed"))
-                .timeout(TAGS_TIMEOUT) // Embeddings обычно быстрые
+                .timeout(TAGS_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                 .build();
@@ -123,7 +118,6 @@ final class OllamaClient {
         HttpResponse<String> resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
         if (resp.statusCode() / 100 != 2) {
-            // Фолбэк на старый эндпоинт /api/embeddings
             body.remove("input");
             body.put("prompt", text);
             req = HttpRequest.newBuilder()
@@ -141,7 +135,6 @@ final class OllamaClient {
 
         JSONObject resObj = new JSONObject(resp.body());
 
-        // Извлекаем массив
         if (resObj.has("embeddings")) {
             JSONArray embeddings = resObj.optJSONArray("embeddings");
             if (embeddings != null && embeddings.length() > 0) {

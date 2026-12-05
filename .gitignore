@@ -42,3 +42,5 @@ build/
 chat-demo/node_modules
 DeepseekToOllamaApi/.idea
 chat-demo/.idea
+
+deepseek-harness

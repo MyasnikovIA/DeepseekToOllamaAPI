@@ -9,12 +9,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-final class Http {
+public final class Http {
 
     private Http() {
     }
 
-    static void setCors(HttpExchange ex) {
+    /** Публичный — команды из подпакета commands тоже ставят CORS-заголовки. */
+    public static void setCors(HttpExchange ex) {
         ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
         ex.getResponseHeaders().set("Access-Control-Allow-Headers",
