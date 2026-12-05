@@ -10,9 +10,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class AppConfig {
@@ -22,7 +24,6 @@ public final class AppConfig {
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
     public static final boolean DEFAULT_THINK     = true;
-
     public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
 
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
@@ -44,10 +45,13 @@ public final class AppConfig {
     public final boolean      think;
     public final long         maxFileStorageBytes;
     public final String       sourcePath;
+    /** Алиасы моделей: имя от клиента → имя в Ollama. */
+    public final Map<String, String> modelAliases;
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      boolean think, long maxFileStorageBytes, String sourcePath) {
+                      boolean think, long maxFileStorageBytes, String sourcePath,
+                      Map<String, String> modelAliases) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -56,6 +60,7 @@ public final class AppConfig {
         this.think = think;
         this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
+        this.modelAliases = modelAliases;
     }
 
     public static AppConfig current() { return current; }
@@ -71,7 +76,8 @@ public final class AppConfig {
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
                 DEFAULT_THINK,
                 DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
-                null);
+                null,
+                Collections.emptyMap());
     }
 
     public static AppConfig load(String[] args) {
@@ -143,35 +149,16 @@ public final class AppConfig {
         }
 
         return "{\n"
-                + "  // Порт прослушивания (1-65535). Некорректное → " + DEFAULT_PORT + ".\n"
                 + "  \"port\": " + DEFAULT_PORT + ",\n"
-                + "\n"
-                + "  // Базовый URL Ollama (без завершающего слэша).\n"
                 + "  \"ollama_url\": \"" + DEFAULT_OLLAMA_URL + "\",\n"
-                + "\n"
-                + "  // Предпочтительная модель. Если её нет в /api/tags —\n"
-                + "  // берётся DEFAULT_MODEL, иначе первая доступная.\n"
                 + "  \"model\": \"" + DEFAULT_MODEL + "\",\n"
-                + "\n"
-                + "  // Допустимые API-ключи (x-api-key или Authorization: Bearer).\n"
-                + "  // Пустой массив = принимать любой непустой ключ.\n"
                 + "  \"api_keys\": [],\n"
-                + "\n"
-                + "  // Разрешить reasoning-моделям (deepseek-r1, qwq, …) думать.\n"
-                + "  // Если false — Ollama получит \"think\": false и не будет\n"
-                + "  // генерировать блоки рассуждений.\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
-                + "\n"
-                + "  // Лимит оперативной памяти (в МБ) для хранения загруженных файлов.\n"
-                + "  // Если суммарный объём файлов превысит лимит, новые загрузки\n"
-                + "  // будут отклоняться с ошибкой 507.\n"
                 + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
-                + "\n"
-                + "  // Расширения (без точки), содержимое которых инлайнится\n"
-                + "  // в content при отправке document-вложения в Ollama.\n"
-                + "  //   []       — не инлайнить ничего (только имя файла маркером)\n"
-                + "  //   [" + exts + "]\n"
-                + "  //   [\"*\"]    — инлайнить любой файл как UTF-8\n"
+                + "  \"model_aliases\": {\n"
+                + "    \"deepseek-chat\": \"deepseek-r1:8b\",\n"
+                + "    \"deepseek-flash\": \"deepseek-r1:8b\"\n"
+                + "  },\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
                 + "  ]\n"
@@ -186,8 +173,7 @@ public final class AppConfig {
 
             int port = o.optInt("port", DEFAULT_PORT);
             if (port <= 0 || port > 65535) {
-                Log.warn(LogSubsystem.CONFIG, "некорректный порт " + port
-                        + " — берём " + DEFAULT_PORT);
+                Log.warn(LogSubsystem.CONFIG, "некорректный порт " + port + " — берём " + DEFAULT_PORT);
                 port = DEFAULT_PORT;
             }
 
@@ -209,6 +195,15 @@ public final class AppConfig {
                 }
             }
 
+            Map<String, String> aliases = new HashMap<>();
+            JSONObject aliasObj = o.optJSONObject("model_aliases");
+            if (aliasObj != null) {
+                for (String key : aliasObj.keySet()) {
+                    String val = aliasObj.optString(key, "").trim();
+                    if (!val.isEmpty()) aliases.put(key, val);
+                }
+            }
+
             Set<String> inlineExt = new LinkedHashSet<>();
             if (o.has("inline_extensions")) {
                 JSONArray extArr = o.optJSONArray("inline_extensions");
@@ -219,28 +214,26 @@ public final class AppConfig {
                         if (!e.isEmpty()) inlineExt.add(e);
                     }
                 }
-                Log.info(LogSubsystem.CONFIG, "inline_extensions: задано явно, "
-                        + inlineExt.size() + " шт.");
+                Log.info(LogSubsystem.CONFIG, "inline_extensions: задано явно, " + inlineExt.size() + " шт.");
             } else {
                 inlineExt.addAll(DEFAULT_INLINE_EXTENSIONS);
-                Log.info(LogSubsystem.CONFIG, "inline_extensions: не задано — "
-                        + "используются значения по умолчанию (" + inlineExt.size() + " шт.)");
+                Log.info(LogSubsystem.CONFIG, "inline_extensions: не задано — используются значения по умолчанию (" + inlineExt.size() + " шт.)");
             }
 
             boolean think = o.optBoolean("think", DEFAULT_THINK);
 
             long maxStorageMb = o.optLong("max_file_storage_mb", DEFAULT_MAX_FILE_STORAGE_MB);
             if (maxStorageMb <= 0) {
-                Log.warn(LogSubsystem.CONFIG, "некорректный max_file_storage_mb " + maxStorageMb
-                        + " — берём " + DEFAULT_MAX_FILE_STORAGE_MB);
+                Log.warn(LogSubsystem.CONFIG, "некорректный max_file_storage_mb " + maxStorageMb + " — берём " + DEFAULT_MAX_FILE_STORAGE_MB);
                 maxStorageMb = DEFAULT_MAX_FILE_STORAGE_MB;
             }
             long maxFileStorageBytes = maxStorageMb * 1024 * 1024;
 
-            Log.info(LogSubsystem.CONFIG, "think: " + think
-                    + (o.has("think") ? " (явно)" : " (по умолчанию)"));
-            Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb
-                    + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
+            Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
+            Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
+            if (!aliases.isEmpty()) {
+                Log.info(LogSubsystem.CONFIG, "model_aliases: " + aliases);
+            }
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
             return new AppConfig(
@@ -249,15 +242,14 @@ public final class AppConfig {
                     Collections.unmodifiableSet(inlineExt),
                     think,
                     maxFileStorageBytes,
-                    path.toAbsolutePath().toString());
+                    path.toAbsolutePath().toString(),
+                    Collections.unmodifiableMap(aliases));
         } catch (IOException | RuntimeException e) {
             if (required) {
-                Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать "
-                        + path + ": " + e.getMessage());
+                Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать " + path + ": " + e.getMessage());
                 throw new RuntimeException("cannot load config: " + path, e);
             }
-            Log.warn(LogSubsystem.CONFIG, path + " не прочитан ("
-                    + e.getMessage() + ") — используются встроенные значения");
+            Log.warn(LogSubsystem.CONFIG, path + " не прочитан (" + e.getMessage() + ") — используются встроенные значения");
             return defaults();
         }
     }
@@ -269,7 +261,6 @@ public final class AppConfig {
         int i = 0;
         while (i < n) {
             char c = text.charAt(i);
-
             if (c == '"') {
                 sb.append(c);
                 i++;
@@ -286,7 +277,6 @@ public final class AppConfig {
                 }
                 continue;
             }
-
             if (c == '/' && i + 1 < n) {
                 char next = text.charAt(i + 1);
                 if (next == '/') {
@@ -297,8 +287,7 @@ public final class AppConfig {
                 }
                 if (next == '*') {
                     i += 2;
-                    while (i + 1 < n
-                            && !(text.charAt(i) == '*' && text.charAt(i + 1) == '/')) {
+                    while (i + 1 < n && !(text.charAt(i) == '*' && text.charAt(i + 1) == '/')) {
                         i++;
                     }
                     i = Math.min(i + 2, n);
@@ -306,7 +295,6 @@ public final class AppConfig {
                     continue;
                 }
             }
-
             sb.append(c);
             i++;
         }
@@ -315,8 +303,7 @@ public final class AppConfig {
 
     private static Path jarDir() {
         try {
-            Path p = Paths.get(AppConfig.class.getProtectionDomain()
-                    .getCodeSource().getLocation().toURI());
+            Path p = Paths.get(AppConfig.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             return Files.isDirectory(p) ? p : p.getParent();
         } catch (Exception e) {
             return Paths.get(".");
@@ -330,6 +317,7 @@ public final class AppConfig {
                 + ", model='" + model + '\''
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
+                + ", modelAliases=" + modelAliases.size()
                 + ", think=" + think
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
