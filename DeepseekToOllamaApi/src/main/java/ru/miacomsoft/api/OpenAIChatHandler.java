@@ -12,14 +12,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * POST /v1/chat/completions  (OpenAI-совместимый)
- *
- * Часть 14.2: Если клиент (Hermes) присылает массив `tools`, мы передаем
- * isToolMode=true в SystemPrompt, чтобы НЕ добавлять [FETCH] инструкции.
- * Вместо этого мы полагаемся на нативные tool_calls, которые перехватит
- * FetchOrchestrator.
- */
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -59,7 +51,8 @@ public final class OpenAIChatHandler {
 
         ResolvedModel model = resolveRequestedModel(req);
 
-        JSONArray tools = req.optJSONArray("tools");
+        // Санитизация инструментов перед отправкой в Ollama
+        JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
@@ -208,6 +201,52 @@ public final class OpenAIChatHandler {
         } finally {
             SseWriter.clearOpenAIMode();
         }
+    }
+
+    // ============================================================
+    //  Санитизация инструментов
+    // ============================================================
+    private static JSONArray sanitizeTools(JSONArray originalTools) {
+        if (originalTools == null) return null;
+        JSONArray clean = new JSONArray();
+
+        for (int i = 0; i < originalTools.length(); i++) {
+            JSONObject t = originalTools.optJSONObject(i);
+            if (t == null) continue;
+
+            String type = t.optString("type", "");
+            if (!"function".equals(type)) {
+                Log.warn(LogSubsystem.MSG, "Dropping unsupported tool type: " + type);
+                continue;
+            }
+
+            JSONObject fn = t.optJSONObject("function");
+            if (fn == null) {
+                Log.warn(LogSubsystem.MSG, "Dropping tool without function object");
+                continue;
+            }
+
+            String name = fn.optString("name", "");
+            if (name.isEmpty()) {
+                Log.warn(LogSubsystem.MSG, "Dropping tool without name");
+                continue;
+            }
+
+            // Убеждаемся, что parameters - это валидный объект
+            Object paramsObj = fn.opt("parameters");
+            if (!(paramsObj instanceof JSONObject)) {
+                JSONObject params = new JSONObject();
+                params.put("type", "object");
+                params.put("properties", new JSONObject());
+                fn.put("parameters", params);
+            }
+
+            JSONObject cleanTool = new JSONObject();
+            cleanTool.put("type", "function");
+            cleanTool.put("function", fn);
+            clean.put(cleanTool);
+        }
+        return clean;
     }
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {
