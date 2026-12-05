@@ -7,9 +7,6 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
-/**
- * Единый писатель SSE-событий в формате, ожидаемом Anthropic Messages API.
- */
 public class SseWriter {
 
     private final OutputStream os;
@@ -32,6 +29,24 @@ public class SseWriter {
             if (closed) return;
             try {
                 os.write(("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            } catch (IOException e) {
+                closed = true;
+                try { os.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Отправляет SSE-комментарий (пинг), чтобы клиент не обрывал соединение по таймауту,
+     * пока модель на сервере Ollama генерирует первые токены (prefill).
+     */
+    public void ping() {
+        if (closed) return;
+        synchronized (lock) {
+            if (closed) return;
+            try {
+                os.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
                 os.flush();
             } catch (IOException e) {
                 closed = true;
@@ -83,7 +98,6 @@ public class SseWriter {
                 .put("delta", new JSONObject().put("type", "text_delta").put("text", text)));
     }
 
-    /** Завершает поток корректно. stopReason — уже в терминах Anthropic ("end_turn", "max_tokens", ...). */
     public void finish(String stopReason) {
         if (closed) return;
         try {
@@ -100,11 +114,6 @@ public class SseWriter {
         }
     }
 
-    /**
-     * Отправляет корректное Anthropic-событие ошибки, за которым следуют
-     * message_delta и message_stop, чтобы клиент (deepseek-harness) не уходил
-     * в бесконечные ретраи и корректно завершал ход.
-     */
     public void fail(String msg) {
         if (closed) return;
         try {
@@ -120,7 +129,7 @@ public class SseWriter {
             // 2. Закрываем текущий блок, если он был открыт
             closeCurrentBlock();
 
-            // 3. Завершающие события (иначе клиент думает, что стрим оборвался)
+            // 3. Завершающие события (чтобы клиент не уходил в ретраи)
             event(new JSONObject()
                     .put("type", "message_delta")
                     .put("delta", new JSONObject()

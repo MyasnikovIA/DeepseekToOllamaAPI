@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 public final class OllamaClient {
 
@@ -45,7 +46,6 @@ public final class OllamaClient {
     //  GET /api/tags
     // ============================================================
 
-    /** Публичный — используется SysCommand для диагностики доступности Ollama. */
     public static JSONObject tags() throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(base() + "/api/tags"))
@@ -154,7 +154,7 @@ public final class OllamaClient {
         void onError(Throwable t);
     }
 
-    static void chatStream(JSONObject requestBody, StreamHandler handler) {
+    static void chatStream(JSONObject requestBody, StreamHandler handler, BooleanSupplier isCancelled) {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(base() + "/api/chat"))
@@ -178,6 +178,11 @@ public final class OllamaClient {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
+                    // Если клиент (Hermes) отключился — прекращаем чтение и закрываем соединение с Ollama
+                    if (isCancelled != null && isCancelled.getAsBoolean()) {
+                        Log.info(LogSubsystem.OLLAMA, "Ollama stream cancelled by client");
+                        break;
+                    }
                     if (line.isEmpty()) continue;
                     handler.onLine(line);
                 }

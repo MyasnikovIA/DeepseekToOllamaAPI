@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -133,6 +134,21 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
+        // Запускаем фоновый поток для SSE-пингов (защита от таймаута клиента)
+        AtomicBoolean firstChunkReceived = new AtomicBoolean(false);
+        Thread heartbeat = new Thread(() -> {
+            try {
+                while (!firstChunkReceived.get() && !sse.isClosed()) {
+                    Thread.sleep(2000);
+                    if (!firstChunkReceived.get() && !sse.isClosed()) {
+                        sse.ping();
+                    }
+                }
+            } catch (InterruptedException ignored) {}
+        });
+        heartbeat.setDaemon(true);
+        heartbeat.start();
+
         try {
             sse.startMessage(model.requested());
 
@@ -157,12 +173,18 @@ public final class AnthropicMessagesHandler {
                         JSONObject msg = chunk.optJSONObject("message");
                         if (msg != null) {
                             String thinkingText = msg.optString("thinking", "");
-                            if (!thinkingText.isEmpty()) sse.thinkingDelta(thinkingText);
-
                             String content = msg.optString("content", "");
+
+                            // Останавливаем пинги при получении первого осмысленного токена
+                            if (!thinkingText.isEmpty() || !content.isEmpty()) {
+                                firstChunkReceived.set(true);
+                            }
+
+                            if (!thinkingText.isEmpty()) sse.thinkingDelta(thinkingText);
                             if (!content.isEmpty()) sse.textDelta(content);
                         }
                         if (done) {
+                            firstChunkReceived.set(true);
                             sse.finish(toAnthropicStopReason(chunk.optString("done_reason", "stop")));
                         }
                     } catch (Exception e) {
@@ -173,8 +195,8 @@ public final class AnthropicMessagesHandler {
 
                 @Override
                 public void onEnd() {
+                    firstChunkReceived.set(true);
                     if (!sse.isClosed()) {
-                        // Если Ollama закрыла стрим без финального done:true
                         Log.warn(LogSubsystem.MSG, "Ollama stream ended without 'done:true' chunk (model=" + model.resolved() + ")");
                         sse.finish("end_turn");
                     }
@@ -182,6 +204,7 @@ public final class AnthropicMessagesHandler {
 
                 @Override
                 public void onError(Throwable t) {
+                    firstChunkReceived.set(true);
                     String err = t.getMessage() == null ? t.toString() : t.getMessage();
                     Log.error(LogSubsystem.MSG, "Ollama stream error (model=" + model.resolved() + "): " + err);
                     if (t.getCause() != null) {
@@ -189,8 +212,10 @@ public final class AnthropicMessagesHandler {
                     }
                     sse.fail(err);
                 }
-            });
+            }, sse::isClosed);
+
         } catch (Exception e) {
+            firstChunkReceived.set(true);
             Log.error(LogSubsystem.MSG, "Failed to send to Ollama: " + e.getMessage());
             sse.fail("send to ollama failed: " + e.getMessage());
         }
