@@ -13,44 +13,26 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * POST /anthropic/v1/messages
  *
  * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
- * Ключ проверяется через Http.gate() (см. Auth). Модель берётся из
- * AppConfig.current().model.
  *
- * РАССУЖДЕНИЯ (reasoning):
- *   - Флаг "think" уходит в Ollama, если одновременно:
- *       AppConfig.current().think == true   (config.json → "think")
- *       Anthropic-запрос содержит {"thinking":{"type":"enabled"}}
- *   - Reasoning-модели (deepseek-r1, qwq, …) кладут рассуждения в
- *     message.thinking каждого NDJSON-чанка. Прокси превращает их в
- *     SSE-последовательность Anthropic:
- *         content_block_start  {type: "thinking"}
- *         content_block_delta  {type: "thinking_delta"}   ×N
- *         content_block_stop
- *     Затем — обычный текстовый блок:
- *         content_block_start  {type: "text"}
- *         content_block_delta  {type: "text_delta"}       ×N
- *         content_block_stop
- *   - Если модель не reasoning или "think": false — блоков thinking нет,
- *     только text. Проект 1 корректно обрабатывает оба варианта.
- *   - Блоки открываются ЛЕНИВО: content_block_start отправляется при
- *     первом непустом чанке соответствующего типа. Поэтому "waiting dots"
- *     в UI показываются до первого байта ответа.
- *
- * ФАЙЛЫ:
- *   - Изображения текущего user-сообщения → base64 в images[] Ollama.
- *   - Текстовые документы → инлайнятся в content (см. inline_extensions
- *     в AppConfig).
- *   - Двоичные → только маркер "[attached file: …]".
- *   - Исторические сообщения: только имена файлов, без содержимого.
+ * ПОДДЕРЖКА КОМАНД:
+ *   - "sh:" / "cmd:" — выполнение консольной команды.
+ *   - "url:"         — загрузка контента по ссылке. Если это картинка,
+ *                      в историю пишется Markdown-тег ![Image](url),
+ *                      а при следующем запросе к Ollama картинка
+ *                      автоматически скачивается, кодируется в BASE64
+ *                      и передаётся в images[].
  */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
+    private static final long CMD_TIMEOUT_SECONDS = 300; // 5 минут на команду
 
     private static final int MAX_ASSISTANT_CHARS       = 4000;
     private static final int MAX_USER_CHARS            = 8000;
@@ -63,9 +45,7 @@ public final class AnthropicMessagesHandler {
 
     public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
-        if (!Http.gate(ex)) {
-            return;
-        }
+        if (!Http.gate(ex)) return;
         if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
             Http.writeError(ex, 405, "method not allowed");
             return;
@@ -88,11 +68,28 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1a) флаг thinking ----------
+        // ---------- 1a) ПЕРЕХВАТ КОМАНД ----------
+        String lastUserText = getLastUserText(req);
+        if (lastUserText != null) {
+            String trimmed = lastUserText.trim();
+            String lower = trimmed.toLowerCase();
+
+            if (lower.startsWith("sh:") || lower.startsWith("cmd:")) {
+                String command = trimmed.substring(4).trim();
+                handleSystemCommand(ex, command);
+                return;
+            }
+            if (lower.startsWith("url:")) {
+                String url = trimmed.substring(4).trim();
+                handleUrlFetch(ex, url);
+                return;
+            }
+        }
+
+        // ---------- 1b) флаг thinking ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
-        if (thinkingObj != null
-                && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
+        if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
             clientThinking = true;
         }
         boolean think = AppConfig.current().think && clientThinking;
@@ -133,65 +130,43 @@ public final class AnthropicMessagesHandler {
         String messageId = "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
 
         try {
-            // message_start — единственное обязательное событие до первого блока.
             JSONObject startMsg = new JSONObject();
             startMsg.put("id", messageId);
             startMsg.put("model", modelName);
             startMsg.put("usage", zeroUsage());
-            sse.event(new JSONObject()
-                    .put("type", "message_start")
-                    .put("message", startMsg));
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
 
-            // ---------- 4) отправить в Ollama и стримить обратно ----------
             JSONObject ollamaReq = new JSONObject();
             ollamaReq.put("model", modelName);
             ollamaReq.put("messages", parsed.ollamaMessages);
             ollamaReq.put("stream", true);
-            ollamaReq.put("think", think);   // Ollama ≥ 0.5.1
+            ollamaReq.put("think", think);
 
             OllamaClient.chatStream(ollamaReq, new OllamaClient.StreamHandler() {
                 @Override
                 public void onLine(String line) {
                     try {
                         JSONObject chunk = new JSONObject(line);
-
                         if (chunk.has("error")) {
-                            String msg = chunk.optString("error", "unknown error");
-                            fail(sse, msg);
+                            fail(sse, chunk.optString("error", "unknown error"));
                             return;
                         }
-
                         boolean done = chunk.optBoolean("done", false);
                         JSONObject msg = chunk.optJSONObject("message");
                         if (msg != null) {
-                            // Сначала thinking (reasoning-модели), потом content.
                             String thinkingText = msg.optString("thinking", "");
-                            if (!thinkingText.isEmpty()) {
-                                sse.thinkingDelta(thinkingText);
-                            }
-                            String content = msg.optString("content", "");
-                            if (!content.isEmpty()) {
-                                sse.textDelta(content);
-                            }
-                        }
+                            if (!thinkingText.isEmpty()) sse.thinkingDelta(thinkingText);
 
-                        if (done) {
-                            finish(sse, chunk.optString("done_reason", "stop"));
+                            String content = msg.optString("content", "");
+                            if (!content.isEmpty()) sse.textDelta(content);
                         }
+                        if (done) finish(sse, chunk.optString("done_reason", "stop"));
                     } catch (Exception e) {
                         fail(sse, "parse chunk failed: " + e.getMessage());
                     }
                 }
-
-                @Override
-                public void onEnd() {
-                    finish(sse, "stop");
-                }
-
-                @Override
-                public void onError(Throwable t) {
-                    fail(sse, t.getMessage() == null ? t.toString() : t.getMessage());
-                }
+                @Override public void onEnd() { finish(sse, "stop"); }
+                @Override public void onError(Throwable t) { fail(sse, t.getMessage() == null ? t.toString() : t.getMessage()); }
             });
         } catch (Exception e) {
             fail(sse, "send to ollama failed: " + e.getMessage());
@@ -199,14 +174,138 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  SSE финализация
+    //  Логика выполнения системных команд (sh: / cmd:)
+    // ============================================================
+
+    private static void handleSystemCommand(HttpExchange ex, String command) throws IOException {
+        System.out.println("[CMD] Executing: " + command);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            JSONObject startMsg = new JSONObject();
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            startMsg.put("model", "terminal");
+            startMsg.put("usage", zeroUsage());
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
+
+            sse.textDelta("```bash\n");
+            CommandExecutor.execute(command, CMD_TIMEOUT_SECONDS, sse::textDelta);
+            sse.textDelta("\n```");
+            finish(sse, "end_turn");
+        } catch (Exception e) {
+            fail(sse, "Command execution failed: " + e.getMessage());
+        }
+    }
+
+    // ============================================================
+    //  Логика загрузки контента по URL (url:)
+    // ============================================================
+
+    private static void handleUrlFetch(HttpExchange ex, String url) throws IOException {
+        System.out.println("[URL] Fetching: " + url);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("Connection", "keep-alive");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+
+        OutputStream os = ex.getResponseBody();
+        SseWriter sse = new SseWriter(os);
+
+        try {
+            JSONObject startMsg = new JSONObject();
+            startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
+            startMsg.put("model", "url-fetcher");
+            startMsg.put("usage", zeroUsage());
+            sse.event(new JSONObject().put("type", "message_start").put("message", startMsg));
+
+            UrlFetcher.Result res = UrlFetcher.fetch(url);
+
+            if (res.base64Image != null) {
+                // Это картинка — отдаем клиенту markdown-тег
+                sse.textDelta("![Image](" + url + ")");
+            } else if (res.text != null) {
+                // Это текст — оборачиваем в блок кода, чтобы не ломать верстку
+                sse.textDelta("```text\n" + res.text + "\n```");
+            } else {
+                sse.textDelta("Failed to load content from: " + url);
+            }
+
+            finish(sse, "end_turn");
+        } catch (Exception e) {
+            fail(sse, "URL fetch failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Достаёт текстовое содержимое ПОСЛЕДНЕГО сообщения с ролью "user".
+     */
+    private static String getLastUserText(JSONObject req) {
+        JSONArray messages = req.optJSONArray("messages");
+        if (messages == null) return null;
+
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject m = messages.optJSONObject(i);
+            if (m == null) continue;
+
+            if ("user".equals(m.optString("role", ""))) {
+                Object content = m.opt("content");
+                if (content instanceof String s) return s;
+
+                if (content instanceof JSONArray parts) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int j = 0; j < parts.length(); j++) {
+                        JSONObject p = parts.optJSONObject(j);
+                        if (p != null && "text".equals(p.optString("type", ""))) {
+                            sb.append(p.optString("text", ""));
+                        }
+                    }
+                    return sb.toString();
+                }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Ищет в тексте ссылки на картинки (из markdown или префикса url:)
+     */
+    private static List<String> extractUrlsFromText(String text) {
+        List<String> urls = new ArrayList<>();
+        if (text == null || text.isEmpty()) return urls;
+
+        // Markdown картинки
+        Pattern p1 = Pattern.compile("!\\[.*?\\]\\((https?://[^\\)]+)\\)");
+        Matcher m1 = p1.matcher(text);
+        while (m1.find()) {
+            urls.add(m1.group(1));
+        }
+
+        // Прямые url: (на случай, если в истории остался старый запрос)
+        if (text.trim().toLowerCase().startsWith("url:")) {
+            String u = text.trim().substring(4).trim();
+            if (u.startsWith("http")) urls.add(u);
+        }
+
+        return urls;
+    }
+
+    // ============================================================
+    //  SSE финализация и разбор (без изменений)
     // ============================================================
 
     private static void finish(SseWriter sse, String ollamaDoneReason) {
         if (sse.closed) return;
         String stopReason = "length".equals(ollamaDoneReason) ? "max_tokens" : "end_turn";
         try {
-            // Закрыть текущий блок (thinking или text), если он открыт.
             sse.closeCurrentBlock();
             sse.event(new JSONObject()
                     .put("type", "message_delta")
@@ -232,10 +331,6 @@ public final class AnthropicMessagesHandler {
             sse.close();
         }
     }
-
-    // ============================================================
-    //  Разбор Anthropic → Ollama
-    // ============================================================
 
     private static final class ParsedInput {
         JSONArray ollamaMessages = new JSONArray();
@@ -331,40 +426,38 @@ public final class AnthropicMessagesHandler {
                             : text + "\n[attached file: " + filesLine + "]";
                 }
 
-                if (text.length() > MAX_USER_CHARS) {
-                    text = text.substring(0, MAX_USER_CHARS) + "… [truncated]";
+                if (isLastUser) {
+                    List<String> docs = collectDocumentsText(m);
+                    for (String doc : docs) {
+                        if (text.length() > 0) text += "\n\n";
+                        text += doc;
+                    }
+                }
+
+                if (text.length() > (isLastUser ? MAX_USER_CHARS_WITH_FILES : MAX_USER_CHARS)) {
+                    text = text.substring(0, (isLastUser ? MAX_USER_CHARS_WITH_FILES : MAX_USER_CHARS)) + "… [truncated]";
                 }
 
                 JSONObject um = new JSONObject();
                 um.put("role", "user");
                 um.put("content", text);
 
-                if (isLastUser) {
-                    List<String> docs = collectDocumentsText(m);
-                    if (!docs.isEmpty()) {
-                        out.inlineDocCount = docs.size();
-                        StringBuilder b = new StringBuilder(text);
-                        for (String doc : docs) {
-                            if (b.length() > 0) b.append("\n\n");
-                            b.append(doc);
-                        }
-                        text = b.toString();
-                        if (text.length() > MAX_USER_CHARS_WITH_FILES) {
-                            text = text.substring(0, MAX_USER_CHARS_WITH_FILES)
-                                    + "… [truncated]";
-                        }
-                        um.put("content", text);
-                    }
+                JSONArray images = collectImages(m);
 
-                    JSONArray images = collectImages(m);
-                    if (images.length() > 0) um.put("images", images);
+                // --- NEW: Извлекаем картинки из текста (url:) ---
+                List<String> urls = extractUrlsFromText(text);
+                for (String u : urls) {
+                    UrlFetcher.Result res = UrlFetcher.fetch(u);
+                    if (res.base64Image != null) {
+                        images.put(res.base64Image);
+                    }
                 }
+
+                if (images.length() > 0) um.put("images", images);
 
                 out.ollamaMessages.put(um);
 
             } else { // assistant
-                // Thinking-блоки исторических ответов пропускаем:
-                // extractAssistantText читает только type="text".
                 String text = extractAssistantText(m);
                 if (text.isEmpty()) text = "[no text]";
                 if (text.length() > MAX_ASSISTANT_CHARS) {
@@ -381,11 +474,9 @@ public final class AnthropicMessagesHandler {
 
     private static int computeWindowStart(List<JSONObject> history) {
         if (history.isEmpty()) return 0;
-
         int budget = MAX_PROMPT_CHARS;
         int startIdx = history.size();
         int kept = 0;
-
         for (int i = history.size() - 1; i >= 0; i--) {
             int cost = costOf(history.get(i));
             if (kept >= MIN_KEEP_MESSAGES && budget - cost < 0) break;
@@ -404,20 +495,14 @@ public final class AnthropicMessagesHandler {
         return text.length() + 10;
     }
 
-    // ============================================================
-    //  Извлечение текста / файлов
-    // ============================================================
-
     private static String extractUserText(JSONObject userMsg) {
         Object content = userMsg.opt("content");
         if (content instanceof String s) return s;
-
         if (content instanceof JSONArray parts) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject p = parts.optJSONObject(i);
-                if (p == null) continue;
-                if ("text".equals(p.optString("type", ""))) {
+                if (p != null && "text".equals(p.optString("type", ""))) {
                     String t = p.optString("text", "");
                     if (!t.isEmpty()) {
                         if (sb.length() > 0) sb.append('\n');
@@ -433,13 +518,11 @@ public final class AnthropicMessagesHandler {
     private static String extractAssistantText(JSONObject assistantMsg) {
         Object content = assistantMsg.opt("content");
         if (content instanceof String s) return s;
-
         if (content instanceof JSONArray parts) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject p = parts.optJSONObject(i);
-                if (p == null) continue;
-                if ("text".equals(p.optString("type", ""))) {
+                if (p != null && "text".equals(p.optString("type", ""))) {
                     String t = p.optString("text", "");
                     if (!t.isEmpty()) {
                         if (sb.length() > 0) sb.append('\n');
@@ -452,8 +535,7 @@ public final class AnthropicMessagesHandler {
         return "";
     }
 
-    private static List<String> extractFileNames(JSONObject userMsg, boolean strict)
-            throws InvalidRequest {
+    private static List<String> extractFileNames(JSONObject userMsg, boolean strict) throws InvalidRequest {
         List<String> names = new ArrayList<>();
         Object content = userMsg.opt("content");
         if (!(content instanceof JSONArray parts)) return names;
@@ -487,8 +569,7 @@ public final class AnthropicMessagesHandler {
         for (int i = 0; i < parts.length(); i++) {
             JSONObject p = parts.optJSONObject(i);
             if (p == null) continue;
-            String type = p.optString("type", "");
-            if (!"image".equals(type)) continue;
+            if (!"image".equals(p.optString("type", ""))) continue;
 
             JSONObject src = p.optJSONObject("source");
             if (src == null || !"file".equals(src.optString("type", ""))) continue;
@@ -524,8 +605,7 @@ public final class AnthropicMessagesHandler {
             if (f == null) throw new InvalidRequest("invalid file_id: " + fileId);
 
             if (!allowAll && !isInlineExt(f.name, inlineExt)) {
-                out.add("[attached file: " + f.name
-                        + " — binary/unsupported, contents not transmitted]");
+                out.add("[attached file: " + f.name + " — binary/unsupported, contents not transmitted]");
                 continue;
             }
 
@@ -533,8 +613,7 @@ public final class AnthropicMessagesHandler {
                 byte[] bytes = Base64.getDecoder().decode(f.dataBase64);
                 String text = new String(bytes, StandardCharsets.UTF_8);
                 if (text.length() > MAX_INLINE_FILE_CHARS) {
-                    text = text.substring(0, MAX_INLINE_FILE_CHARS)
-                            + "\n… [file truncated]";
+                    text = text.substring(0, MAX_INLINE_FILE_CHARS) + "\n… [file truncated]";
                 }
                 out.add("[file: " + f.name + "]\n" + text + "\n[/file: " + f.name + "]");
             } catch (Exception e) {
@@ -548,22 +627,14 @@ public final class AnthropicMessagesHandler {
         if (name == null || inlineExt == null || inlineExt.isEmpty()) return false;
         int dot = name.lastIndexOf('.');
         if (dot < 0 || dot == name.length() - 1) return false;
-        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
-        return inlineExt.contains(ext);
+        return inlineExt.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
-
-    // ============================================================
-    //  SSE-писатель с поддержкой блоков thinking / text
-    // ============================================================
 
     private static final class SseWriter {
         private final OutputStream os;
         private final Object lock = new Object();
         volatile boolean closed = false;
-
-        /** Индекс текущего открытого блока (-1 если ни один не открыт). */
         private int blockIndex = -1;
-        /** Тип текущего открытого блока ("thinking" / "text") или null. */
         private String blockType = null;
 
         SseWriter(OutputStream os) { this.os = os; }
@@ -573,8 +644,7 @@ public final class AnthropicMessagesHandler {
             synchronized (lock) {
                 if (closed) return;
                 try {
-                    os.write(("data: " + payload.toString() + "\n\n")
-                            .getBytes(StandardCharsets.UTF_8));
+                    os.write(("data: " + payload.toString() + "\n\n").getBytes(StandardCharsets.UTF_8));
                     os.flush();
                 } catch (IOException e) {
                     closed = true;
@@ -583,14 +653,8 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        /**
-         * Лениво открывает блок указанного типа. Если уже открыт блок
-         * другого типа — закрывает его и открывает новый с index+1.
-         */
         private void ensureBlock(String type, JSONObject contentBlock) {
-            if (blockType != null && blockType.equals(type)) {
-                return;
-            }
+            if (blockType != null && blockType.equals(type)) return;
             closeCurrentBlock();
             blockIndex++;
             blockType = type;
@@ -600,41 +664,28 @@ public final class AnthropicMessagesHandler {
                     .put("content_block", contentBlock));
         }
 
-        /** Закрывает текущий блок, если он открыт. */
         void closeCurrentBlock() {
             if (blockType == null) return;
-            event(new JSONObject()
-                    .put("type", "content_block_stop")
-                    .put("index", blockIndex));
+            event(new JSONObject().put("type", "content_block_stop").put("index", blockIndex));
             blockType = null;
         }
 
-        /** Дельта рассуждений. Открывает thinking-блок при первом вызове. */
         void thinkingDelta(String text) {
             if (closed) return;
-            ensureBlock("thinking", new JSONObject()
-                    .put("type", "thinking")
-                    .put("thinking", ""));
+            ensureBlock("thinking", new JSONObject().put("type", "thinking").put("thinking", ""));
             event(new JSONObject()
                     .put("type", "content_block_delta")
                     .put("index", blockIndex)
-                    .put("delta", new JSONObject()
-                            .put("type", "thinking_delta")
-                            .put("thinking", text)));
+                    .put("delta", new JSONObject().put("type", "thinking_delta").put("thinking", text)));
         }
 
-        /** Дельта обычного текста. Открывает text-блок при первом вызове. */
         void textDelta(String text) {
             if (closed) return;
-            ensureBlock("text", new JSONObject()
-                    .put("type", "text")
-                    .put("text", ""));
+            ensureBlock("text", new JSONObject().put("type", "text").put("text", ""));
             event(new JSONObject()
                     .put("type", "content_block_delta")
                     .put("index", blockIndex)
-                    .put("delta", new JSONObject()
-                            .put("type", "text_delta")
-                            .put("text", text)));
+                    .put("delta", new JSONObject().put("type", "text_delta").put("text", text)));
         }
 
         void close() {
