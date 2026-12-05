@@ -12,6 +12,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * POST /v1/chat/completions  (OpenAI-совместимый)
+ *
+ * Часть 13.2: resolveRequestedModel отрезает суффикс " (X.X GB)" из имени
+ * модели, который добавляется в /v1/models для удобства UI.
+ */
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -225,26 +231,44 @@ public final class OpenAIChatHandler {
         }
     }
 
+    private static String stripSizeSuffix(String model) {
+        if (model == null) return null;
+        // Отрезает " (16.2 GB)" или " (900.0 MB)" в конце строки
+        return model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
+    }
+
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
-        String requested = req.optString("model", "").trim();
+        String requestedRaw = req.optString("model", "").trim();
         String active = RuntimeState.getActiveModel();
-        if (requested.isEmpty()) return new ResolvedModel(active, active);
+
+        if (requestedRaw.isEmpty()) {
+            return new ResolvedModel(active, active);
+        }
+
+        // Очищаем имя от суффикса размера перед поиском в Ollama
+        String requestedClean = stripSizeSuffix(requestedRaw);
+
         List<OllamaClient.ModelInfo> installed = getCachedModels();
         for (OllamaClient.ModelInfo info : installed) {
-            if (info.name.equals(requested)) {
-                if (!requested.equals(active)) RuntimeState.setActiveModel(requested);
-                return new ResolvedModel(requested, requested);
+            if (info.name.equals(requestedClean)) {
+                if (!requestedClean.equals(active)) {
+                    RuntimeState.setActiveModel(requestedClean);
+                }
+                // requestedRaw оставляем для UI (SSE-ответ будет содержать имя с размером)
+                return new ResolvedModel(requestedRaw, requestedClean);
             }
         }
-        String autoAlias = findAutoAlias(requested, installed);
+
+        String autoAlias = findAutoAlias(requestedClean, installed);
         if (autoAlias != null) {
             RuntimeState.setActiveModel(autoAlias);
-            Log.info(LogSubsystem.MSG, "auto-alias: " + requested + " → " + autoAlias);
-            return new ResolvedModel(requested, autoAlias);
+            Log.info(LogSubsystem.MSG, "auto-alias: " + requestedClean + " → " + autoAlias);
+            return new ResolvedModel(requestedRaw, autoAlias);
         }
-        Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requested
+
+        Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requestedClean
                 + " — falling back to active=" + active);
-        return new ResolvedModel(requested, active);
+        return new ResolvedModel(requestedRaw, active);
     }
 
     private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {

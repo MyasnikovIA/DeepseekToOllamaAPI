@@ -14,6 +14,9 @@ import java.util.Locale;
 
 /**
  * Команда "model: <name>" / "model: list" — управление активной моделью Ollama.
+ *
+ * Часть 13.3: при смене модели через команду (например, скопировав
+ * "qwen3.6:27b (16.2 GB)" из UI) суффикс размера корректно отрезается.
  */
 public class ModelCommand implements Command {
 
@@ -45,7 +48,10 @@ public class ModelCommand implements Command {
             if (args.isEmpty() || args.equalsIgnoreCase("list")) {
                 sse.textDelta(buildModelListText(installed, current));
             } else {
-                String newModel = args.trim();
+                String newModelRaw = args.trim();
+                // Отрезаем суффикс " (16.2 GB)", если он есть
+                String newModel = newModelRaw.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
+
                 boolean found = installed.stream().anyMatch(m -> m.name.equals(newModel));
 
                 if (found) {
@@ -75,7 +81,8 @@ public class ModelCommand implements Command {
 
     @Override
     public String getDescription() {
-        return "List available Ollama models (`model: list`) or switch the active model (`model: <name>`).";
+        return "List available Ollama models (`model: list`) or switch the active model (`model: <name>`). "
+                + "You can paste the name directly from the UI (with size), the suffix will be ignored.";
     }
 
     private String buildModelListText(List<OllamaClient.ModelInfo> installed, String current) {

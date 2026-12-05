@@ -10,6 +10,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * хранить макросы (см. MacroCommand), текущий рабочий каталог (cd:),
  * каталог последнего прочитанного файла (read:@) и токен отмены
  * выполняющегося fetch-оркестратора (см. FetchOrchestrator).
+ *
+ * Часть 13.3: в setActiveModel добавлена очистка суффикса размера "(16.2 GB)",
+ * чтобы в Ollama всегда уходило чистое имя модели, даже если пользователь
+ * скопировал его из UI.
  */
 public final class RuntimeState {
 
@@ -26,9 +30,6 @@ public final class RuntimeState {
 
     /**
      * Токен отмены fetch-оркестратора.
-     * Оркестратор захватывает текущее значение при старте; если оно
-     * изменилось — abort между итерациями.
-     * Сбрасывается командой `/cancel` в CommandRouter.
      */
     private static volatile long fetchCancelToken = 0L;
 
@@ -52,7 +53,10 @@ public final class RuntimeState {
 
     public static void setActiveModel(String model, boolean forceEmbed) {
         if (model != null && !model.isBlank()) {
-            activeModel = model.trim();
+            // Очищаем от возможного суффикса размера (например, " (16.2 GB)")
+            String cleanModel = model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
+
+            activeModel = cleanModel;
             String lower = activeModel.toLowerCase();
             embeddingMode = forceEmbed || lower.contains("embed") || lower.contains("bert");
 
@@ -99,7 +103,6 @@ public final class RuntimeState {
         return fetchCancelToken;
     }
 
-    /** Увеличивает токен — все активные оркестраторы прервутся на следующей итерации. */
     public static void requestFetchCancel() {
         fetchCancelToken++;
         Log.info(LogSubsystem.RUNTIME, "Fetch cancel requested (token=" + fetchCancelToken + ")");
