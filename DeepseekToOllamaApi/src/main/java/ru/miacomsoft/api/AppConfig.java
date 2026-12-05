@@ -38,6 +38,9 @@ public final class AppConfig {
     /** Включён ли reasoning по умолчанию (Ollama ≥ 0.5.1, поле "think"). */
     public static final boolean DEFAULT_THINK     = true;
 
+    /** Максимальный объём памяти (в МБ) для хранения загруженных файлов (по умолчанию 256 МБ). */
+    public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
+
     /**
      * Расширения, которые по умолчанию инлайнятся в content при отправке
      * документа в Ollama. Пользователь может переопределить это поле
@@ -48,7 +51,7 @@ public final class AppConfig {
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
             "cs", "php", "swift", "scala", "sh", "bash", "zsh",
             "txt", "md", "markdown", "csv", "tsv", "log",
-            "json", "xml", "yaml", "yml", "ini", "toml", "conf",
+            "json", "xml", "yaml", "yml", "ini", "toml", "conf", "frm", "dfrm", "mod",
             "html", "htm", "css", "scss", "less", "sql", "properties"
     );
 
@@ -60,20 +63,23 @@ public final class AppConfig {
     public final List<String> apiKeys;
     /** Расширения без точки в нижнем регистре; пустое множество = не инлайнить ничего. */
     public final Set<String>  inlineExtensions;
-    /** Разрешает reasoning-моделям думать (Ollama "think"). По умолчанию true. */
+    /** Разрешает reasoning-моделям думать (Ollama "think"). */
     public final boolean      think;
+    /** Максимальный объём памяти (в байтах) для хранения всех файлов. */
+    public final long         maxFileStorageBytes;
     /** Путь к загруженному файлу или null, если используются встроенные значения. */
     public final String       sourcePath;
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      boolean think, String sourcePath) {
+                      boolean think, long maxFileStorageBytes, String sourcePath) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
         this.apiKeys = apiKeys;
         this.inlineExtensions = inlineExtensions;
         this.think = think;
+        this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
     }
 
@@ -89,6 +95,7 @@ public final class AppConfig {
                 Collections.emptyList(),
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
                 DEFAULT_THINK,
+                DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
                 null);
     }
 
@@ -177,15 +184,19 @@ public final class AppConfig {
                 + "\n"
                 + "  // Разрешить reasoning-моделям (deepseek-r1, qwq, …) думать.\n"
                 + "  // Если false — Ollama получит \"think\": false и не будет\n"
-                + "  // генерировать блоки рассуждений. Не-reasoning модели это\n"
-                + "  // поле игнорируют.\n"
+                + "  // генерировать блоки рассуждений.\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
+                + "\n"
+                + "  // Лимит оперативной памяти (в МБ) для хранения загруженных файлов.\n"
+                + "  // Если суммарный объём файлов превысит лимит, новые загрузки\n"
+                + "  // будут отклоняться с ошибкой 507.\n"
+                + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
                 + "\n"
                 + "  // Расширения (без точки), содержимое которых инлайнится\n"
                 + "  // в content при отправке document-вложения в Ollama.\n"
                 + "  //   []       — не инлайнить ничего (только имя файла маркером)\n"
                 + "  //   [" + exts + "]\n"
-                + "  //   [\"*\"]    — инлайнить любой файл как UTF-8 (осторожно с бинарём)\n"
+                + "  //   [\"*\"]    — инлайнить любой файл как UTF-8\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
                 + "  ]\n"
@@ -243,14 +254,26 @@ public final class AppConfig {
 
             boolean think = o.optBoolean("think", DEFAULT_THINK);
 
+            long maxStorageMb = o.optLong("max_file_storage_mb", DEFAULT_MAX_FILE_STORAGE_MB);
+            if (maxStorageMb <= 0) {
+                System.out.println("[Config] некорректный max_file_storage_mb " + maxStorageMb
+                        + " — берём " + DEFAULT_MAX_FILE_STORAGE_MB);
+                maxStorageMb = DEFAULT_MAX_FILE_STORAGE_MB;
+            }
+            long maxFileStorageBytes = maxStorageMb * 1024 * 1024;
+
             System.out.println("[Config] think: " + think
                     + (o.has("think") ? " (явно)" : " (по умолчанию)"));
+            System.out.println("[Config] max_file_storage_mb: " + maxStorageMb
+                    + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
             System.out.println("[Config] loaded: " + path.toAbsolutePath());
+
             return new AppConfig(
                     port, ollamaUrl, model,
                     Collections.unmodifiableList(apiKeys),
                     Collections.unmodifiableSet(inlineExt),
                     think,
+                    maxFileStorageBytes,
                     path.toAbsolutePath().toString());
         } catch (IOException | RuntimeException e) {
             if (required) {
@@ -337,6 +360,7 @@ public final class AppConfig {
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
                 + ", think=" + think
+                + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';
     }

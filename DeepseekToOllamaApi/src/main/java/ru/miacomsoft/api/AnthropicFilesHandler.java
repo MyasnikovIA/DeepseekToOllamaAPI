@@ -17,14 +17,14 @@ import java.util.Map;
  * DELETE /anthropic/v1/files/{id}     — удаление из in-memory реестра
  *
  * Ключ проверяется через Http.gate() (см. Auth).
- * Лимит размера — -Dfile.maxBytes (по умолчанию 20 МиБ).
+ * Лимит размера одного файла — -Dfile.maxBytes (по умолчанию 20 МиБ).
+ * Лимит суммарной памяти — config.json → "max_file_storage_mb".
  */
 public final class AnthropicFilesHandler {
 
     private static final String BASE_PATH = "/anthropic/v1/files";
 
-    private static final long MAX_FILE_BYTES = Long.getLong(
-            "file.maxBytes", 20L * 1024 * 1024);
+    private static final long MAX_FILE_BYTES = Long.getLong("file.maxBytes", 20L * 1024 * 1024);
 
     private AnthropicFilesHandler() {}
 
@@ -113,13 +113,32 @@ public final class AnthropicFilesHandler {
         String fileId = FileRegistry.generateId();
         String dataBase64 = Base64.getEncoder().encodeToString(filePart.data);
 
-        FileRegistry.put(fileId, new FileRegistry.FileData(filename, mimeType, dataBase64));
+        // Вычисляем, сколько примерно оперативной памяти займет этот файл.
+        // byte[] (исходный) + String (Base64, в Java это UTF-16 — 2 байта на символ).
+        long memSize = filePart.data.length + (long) dataBase64.length() * 2;
+
+        FileRegistry.FileData fileData = new FileRegistry.FileData(filename, mimeType, dataBase64, memSize);
+
+        // Проверяем лимит оперативной памяти (max_file_storage_mb)
+        if (!FileRegistry.put(fileId, fileData)) {
+            long totalMb = FileRegistry.getTotalBytes() / 1024 / 1024;
+            long limitMb = AppConfig.current().maxFileStorageBytes / 1024 / 1024;
+            System.out.println("[FILES] REJECTED: memory limit exceeded ("
+                    + totalMb + " MB / " + limitMb + " MB)");
+
+            Http.writeError(ex, 507, "insufficient storage: memory limit exceeded ("
+                    + totalMb + " MB / " + limitMb + " MB used). "
+                    + "Delete old files or increase max_file_storage_mb in config.json.");
+            return;
+        }
 
         System.out.println("[FILES] uploaded id=" + fileId
                 + " name=" + filename
                 + " mime=" + mimeType
                 + " size=" + filePart.data.length + "B"
-                + " (total: " + FileRegistry.size() + ")");
+                + " mem=" + (memSize / 1024) + "KB"
+                + " (total: " + (FileRegistry.getTotalBytes() / 1024 / 1024) + " MB / "
+                + (AppConfig.current().maxFileStorageBytes / 1024 / 1024) + " MB)");
 
         JSONObject resp = new JSONObject();
         resp.put("id", fileId);
@@ -133,7 +152,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  multipart parsing (без изменений)
+    //  multipart parsing
     // ============================================================
 
     private static final class MultipartPart {
@@ -245,7 +264,7 @@ public final class AnthropicFilesHandler {
     }
 
     // ============================================================
-    //  helpers (без изменений)
+    //  helpers
     // ============================================================
 
     private static String extractFileId(String path) {
@@ -292,6 +311,8 @@ public final class AnthropicFilesHandler {
         if (n.endsWith(".csv"))  return "text/csv";
         if (n.endsWith(".html") || n.endsWith(".htm")) return "text/html";
         if (n.endsWith(".xml"))  return "application/xml";
+        if (n.endsWith(".frm"))  return "application/xml";
+        if (n.endsWith(".dfrm"))  return "application/xml";
         if (n.endsWith(".doc"))  return "application/msword";
         if (n.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         if (n.endsWith(".xls"))  return "application/vnd.ms-excel";
