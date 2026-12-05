@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -23,15 +22,16 @@ import java.util.regex.Pattern;
  *
  * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
  *
- * Логика выбора модели:
- *   1. Если в теле есть "model" и для неё есть алиас в AppConfig.modelAliases —
- *      используется целевая модель алиаса (например, "deepseek-flash" → "deepseek-r1:8b").
- *   2. Если "model" есть в Ollama — используется как есть.
- *   3. Если ничего не нашли — fallback на RuntimeState.getActiveModel().
- *   4. Если "model" в теле отсутствует — RuntimeState.getActiveModel().
- *
- * В SSE message_start отдаётся исходное имя, которое запросил клиент, —
- * чтобы UI не путался. В Ollama уходит реальное имя (после алиаса).
+ * Автоматический подбор модели (Auto-Alias):
+ *   Если клиент присылает имя модели, которого нет в Ollama, proxy пытается
+ *   подобрать подходящую модель из установленных на основе эвристик:
+ *     - "coder" / "code"             -> модель с "coder" / "code"
+ *     - "flash" / "lite" / "fast"    -> самая маленькая модель
+ *     - "pro" / "max" / "large"      -> самая большая модель
+ *     - "r1" / "reason"              -> модель с "r1" / "reason"
+ *     - "vl" / "vision" / "image"    -> модель с "vl" / "vision"
+ *     - "gpt" / "oss"                -> модель с "gpt" / "oss"
+ *   Если ничего не подошло — fallback на RuntimeState.getActiveModel().
  */
 public final class AnthropicMessagesHandler {
 
@@ -47,13 +47,11 @@ public final class AnthropicMessagesHandler {
     /** Кэш списка моделей Ollama с TTL 5 сек. */
     private static final long MODEL_CACHE_TTL_MS = 5_000L;
     private static volatile long modelCacheExpiresAt = 0L;
-    private static volatile Set<String> modelCache = Collections.emptySet();
+    private static volatile List<OllamaClient.ModelInfo> modelCache = Collections.emptyList();
 
     private AnthropicMessagesHandler() {}
 
-    /**
-     * Пара "запрошено клиентом" / "реально используется в Ollama".
-     */
+    /** Пара "запрошено клиентом" / "реально используется в Ollama". */
     private record ResolvedModel(String requested, String resolved) {}
 
     public static void handle(HttpExchange ex) throws IOException {
@@ -86,12 +84,10 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 2) РАЗРЕШЕНИЕ МОДЕЛИ (алиас → реальное имя) ----------
+        // ---------- 2) РАЗРЕШЕНИЕ МОДЕЛИ ----------
         ResolvedModel model = resolveRequestedModel(req);
 
         // ---------- 3) ПРОВЕРКА НА РЕЖИМ ЭМБЕДДИНГОВ ----------
-        // Режим определяется по resolved-модели: если алиас указывает на embedding-модель,
-        // то и запрос идёт по embedding-пути.
         if (isEmbeddingModel(model.resolved()) && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, model, lastUserText);
             return;
@@ -138,11 +134,9 @@ public final class AnthropicMessagesHandler {
         SseWriter sse = new SseWriter(os);
 
         try {
-            // Клиенту показываем имя, которое он запросил
             sse.startMessage(model.requested());
 
             JSONObject ollamaReq = new JSONObject();
-            // В Ollama отправляем реальное имя (после алиаса)
             ollamaReq.put("model", model.resolved());
             ollamaReq.put("messages", parsed.ollamaMessages);
             ollamaReq.put("stream", true);
@@ -187,10 +181,10 @@ public final class AnthropicMessagesHandler {
 
     /**
      * Определяет пару (requested, resolved):
-     *   1. "model" из тела → если есть в алиасах, candidate = alias; иначе candidate = requested.
-     *   2. candidate есть в Ollama → resolved = candidate, RuntimeState обновляется на resolved.
-     *   3. candidate нет в Ollama → fallback на RuntimeState.getActiveModel().
-     *   4. "model" в теле нет → resolved = active.
+     *   1. "model" из тела → если есть в Ollama, используем как есть.
+     *   2. Если нет → пытаемся найти аналог через findAutoAlias.
+     *   3. Если не нашли → fallback на RuntimeState.getActiveModel().
+     *   4. "model" в теле нет → RuntimeState.getActiveModel().
      */
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requested = req.optString("model", "").trim();
@@ -200,57 +194,112 @@ public final class AnthropicMessagesHandler {
             return new ResolvedModel(active, active);
         }
 
-        // 1. Алиас
-        String alias = AppConfig.current().modelAliases.get(requested);
-        String candidate = alias != null ? alias : requested;
+        List<OllamaClient.ModelInfo> installed = getCachedModels();
 
-        // 2. Проверка по Ollama
-        if (modelExists(candidate)) {
-            if (!candidate.equals(active)) {
-                RuntimeState.setActiveModel(candidate);
+        // 1. Точное совпадение
+        for (OllamaClient.ModelInfo info : installed) {
+            if (info.name.equals(requested)) {
+                if (!requested.equals(active)) {
+                    RuntimeState.setActiveModel(requested);
+                    Log.info(LogSubsystem.MSG, "model from request: " + active + " → " + requested);
+                }
+                return new ResolvedModel(requested, requested);
             }
-            if (alias != null) {
-                Log.info(LogSubsystem.MSG, "alias: " + requested + " → " + candidate);
-            } else if (!candidate.equals(active)) {
-                Log.info(LogSubsystem.MSG, "model from request: " + active + " → " + candidate);
-            }
-            return new ResolvedModel(requested, candidate);
+        }
+
+        // 2. Автоматический подбор
+        String autoAlias = findAutoAlias(requested, installed);
+        if (autoAlias != null) {
+            RuntimeState.setActiveModel(autoAlias);
+            Log.info(LogSubsystem.MSG, "auto-alias: " + requested + " → " + autoAlias);
+            return new ResolvedModel(requested, autoAlias);
         }
 
         // 3. Fallback
-        Log.warn(LogSubsystem.MSG, "model not installed: requested=" + requested
-                + (alias != null ? " (alias=" + alias + ")" : "")
+        Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requested
                 + " — falling back to active=" + active);
         return new ResolvedModel(requested, active);
     }
 
     /**
-     * Проверяет наличие модели в Ollama по кэшу /api/tags с TTL 5 сек.
+     * Эвристический подбор модели по имени.
      */
-    private static boolean modelExists(String name) {
-        long now = System.currentTimeMillis();
-        if (now >= modelCacheExpiresAt) {
-            Set<String> fresh = new HashSet<>();
-            for (OllamaClient.ModelInfo info : OllamaClient.getModelsInfo()) {
-                if (info.name != null && !info.name.isEmpty()) {
-                    fresh.add(info.name);
-                }
-            }
-            modelCache = Collections.unmodifiableSet(fresh);
-            modelCacheExpiresAt = now + MODEL_CACHE_TTL_MS;
+    private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
+        if (installed.isEmpty()) return null;
+        String lower = requested.toLowerCase(Locale.ROOT);
+
+        // Исключаем embedding-модели из чата
+        List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
+        for (OllamaClient.ModelInfo info : installed) {
+            if (!info.isEmbedding) chatModels.add(info);
         }
-        return modelCache.contains(name);
+        if (chatModels.isEmpty()) return null;
+
+        // 1. Coder
+        if (lower.contains("coder") || lower.contains("code")) {
+            for (OllamaClient.ModelInfo info : chatModels) {
+                String n = info.name.toLowerCase(Locale.ROOT);
+                if (n.contains("coder") || n.contains("code")) return info.name;
+            }
+        }
+
+        // 2. Flash / Lite / Fast -> самая маленькая
+        if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
+            OllamaClient.ModelInfo smallest = null;
+            for (OllamaClient.ModelInfo info : chatModels) {
+                if (smallest == null || info.sizeBytes < smallest.sizeBytes) smallest = info;
+            }
+            if (smallest != null) return smallest.name;
+        }
+
+        // 3. Pro / Max / Large -> самая большая
+        if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
+            OllamaClient.ModelInfo largest = null;
+            for (OllamaClient.ModelInfo info : chatModels) {
+                if (largest == null || info.sizeBytes > largest.sizeBytes) largest = info;
+            }
+            if (largest != null) return largest.name;
+        }
+
+        // 4. R1 / Reason
+        if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
+            for (OllamaClient.ModelInfo info : chatModels) {
+                String n = info.name.toLowerCase(Locale.ROOT);
+                if (n.contains("r1") || n.contains("reason")) return info.name;
+            }
+        }
+
+        // 5. Vision / VL
+        if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
+            for (OllamaClient.ModelInfo info : chatModels) {
+                String n = info.name.toLowerCase(Locale.ROOT);
+                if (n.contains("vl") || n.contains("vision") || n.contains("llava") || n.contains("moondream")) return info.name;
+            }
+        }
+
+        // 6. GPT / OSS
+        if (lower.contains("gpt") || lower.contains("oss")) {
+            for (OllamaClient.ModelInfo info : chatModels) {
+                String n = info.name.toLowerCase(Locale.ROOT);
+                if (n.contains("gpt") || n.contains("oss")) return info.name;
+            }
+        }
+
+        return null;
     }
 
-    /**
-     * Проверяет, является ли модель embedding-моделью.
-     * Использует эвристику из OllamaClient.getModelsInfo (имя/семейство содержит embed/bert),
-     * а также совпадение с RuntimeState.isEmbeddingMode() для активной модели.
-     */
+    private static List<OllamaClient.ModelInfo> getCachedModels() {
+        long now = System.currentTimeMillis();
+        if (now >= modelCacheExpiresAt) {
+            modelCache = OllamaClient.getModelsInfo();
+            modelCacheExpiresAt = now + MODEL_CACHE_TTL_MS;
+        }
+        return modelCache;
+    }
+
     private static boolean isEmbeddingModel(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("embed") || lower.contains("bert")) return true;
-        // Дополнительно: если RuntimeState уже в embedding-режиме и имя совпадает — да
         return name.equals(RuntimeState.getActiveModel()) && RuntimeState.isEmbeddingMode();
     }
 
@@ -276,11 +325,9 @@ public final class AnthropicMessagesHandler {
         SseWriter sse = new SseWriter(os);
 
         try {
-            // Клиенту показываем имя, которое он запросил
             sse.startMessage(model.requested());
 
             try {
-                // В Ollama отправляем реальное имя (после алиаса)
                 JSONArray vector = OllamaClient.embed(model.resolved(), text);
                 StringBuilder sb = new StringBuilder();
                 sb.append("```json\n[\n");
@@ -303,7 +350,7 @@ public final class AnthropicMessagesHandler {
     }
 
     // ============================================================
-    //  Вспомогательные методы
+    //  Вспомогательные методы (без изменений)
     // ============================================================
 
     private static String getLastUserText(JSONObject req) {

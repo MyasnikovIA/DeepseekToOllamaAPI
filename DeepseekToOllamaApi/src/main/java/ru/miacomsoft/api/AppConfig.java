@@ -10,11 +10,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 public final class AppConfig {
@@ -45,13 +43,10 @@ public final class AppConfig {
     public final boolean      think;
     public final long         maxFileStorageBytes;
     public final String       sourcePath;
-    /** Алиасы моделей: имя от клиента → имя в Ollama. */
-    public final Map<String, String> modelAliases;
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      boolean think, long maxFileStorageBytes, String sourcePath,
-                      Map<String, String> modelAliases) {
+                      boolean think, long maxFileStorageBytes, String sourcePath) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -60,7 +55,6 @@ public final class AppConfig {
         this.think = think;
         this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
-        this.modelAliases = modelAliases;
     }
 
     public static AppConfig current() { return current; }
@@ -76,8 +70,7 @@ public final class AppConfig {
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
                 DEFAULT_THINK,
                 DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
-                null,
-                Collections.emptyMap());
+                null);
     }
 
     public static AppConfig load(String[] args) {
@@ -155,10 +148,6 @@ public final class AppConfig {
                 + "  \"api_keys\": [],\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
                 + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
-                + "  \"model_aliases\": {\n"
-                + "    \"deepseek-chat\": \"deepseek-r1:8b\",\n"
-                + "    \"deepseek-flash\": \"deepseek-r1:8b\"\n"
-                + "  },\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
                 + "  ]\n"
@@ -195,15 +184,6 @@ public final class AppConfig {
                 }
             }
 
-            Map<String, String> aliases = new HashMap<>();
-            JSONObject aliasObj = o.optJSONObject("model_aliases");
-            if (aliasObj != null) {
-                for (String key : aliasObj.keySet()) {
-                    String val = aliasObj.optString(key, "").trim();
-                    if (!val.isEmpty()) aliases.put(key, val);
-                }
-            }
-
             Set<String> inlineExt = new LinkedHashSet<>();
             if (o.has("inline_extensions")) {
                 JSONArray extArr = o.optJSONArray("inline_extensions");
@@ -231,9 +211,6 @@ public final class AppConfig {
 
             Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
-            if (!aliases.isEmpty()) {
-                Log.info(LogSubsystem.CONFIG, "model_aliases: " + aliases);
-            }
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
             return new AppConfig(
@@ -242,8 +219,7 @@ public final class AppConfig {
                     Collections.unmodifiableSet(inlineExt),
                     think,
                     maxFileStorageBytes,
-                    path.toAbsolutePath().toString(),
-                    Collections.unmodifiableMap(aliases));
+                    path.toAbsolutePath().toString());
         } catch (IOException | RuntimeException e) {
             if (required) {
                 Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать " + path + ": " + e.getMessage());
@@ -317,7 +293,6 @@ public final class AppConfig {
                 + ", model='" + model + '\''
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
-                + ", modelAliases=" + modelAliases.size()
                 + ", think=" + think
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
