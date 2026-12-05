@@ -24,9 +24,11 @@ public final class AppConfig {
     public static final boolean DEFAULT_THINK     = true;
     public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
 
-    /** По умолчанию LLM может запрашивать доп. контекст через [FETCH]. */
+    /** LLM может запрашивать доп. контекст через [FETCH] read:/readdir:/curl:/exec:. */
     public static final boolean DEFAULT_ALLOW_LLM_FETCH    = true;
-    /** Максимум итераций "запрос → fetch → уточнение" на одно сообщение пользователя. */
+    /** LLM может выполнять shell-команды через [FETCH] exec:<cmd>. */
+    public static final boolean DEFAULT_ALLOW_LLM_EXEC     = true;
+    /** Максимум итераций "запрос → fetch → уточнение" на одно сообщение. */
     public static final int     DEFAULT_MAX_FETCH_ITERATIONS = 3;
 
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
@@ -50,12 +52,13 @@ public final class AppConfig {
     public final String       sourcePath;
 
     public final boolean      allowLlmFetch;
+    public final boolean      allowLlmExec;
     public final int          maxFetchIterations;
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
                       boolean think, long maxFileStorageBytes, String sourcePath,
-                      boolean allowLlmFetch, int maxFetchIterations) {
+                      boolean allowLlmFetch, boolean allowLlmExec, int maxFetchIterations) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -65,6 +68,7 @@ public final class AppConfig {
         this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
         this.allowLlmFetch = allowLlmFetch;
+        this.allowLlmExec = allowLlmExec;
         this.maxFetchIterations = maxFetchIterations;
     }
 
@@ -83,6 +87,7 @@ public final class AppConfig {
                 DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
                 null,
                 DEFAULT_ALLOW_LLM_FETCH,
+                DEFAULT_ALLOW_LLM_EXEC,
                 DEFAULT_MAX_FETCH_ITERATIONS);
     }
 
@@ -161,6 +166,7 @@ public final class AppConfig {
                 + "  \"api_keys\": [],\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
                 + "  \"allow_llm_fetch\": " + DEFAULT_ALLOW_LLM_FETCH + ",\n"
+                + "  \"allow_llm_exec\": " + DEFAULT_ALLOW_LLM_EXEC + ",\n"
                 + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
                 + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
                 + "  \"inline_extensions\": [\n"
@@ -217,6 +223,7 @@ public final class AppConfig {
 
             boolean think = o.optBoolean("think", DEFAULT_THINK);
             boolean allowLlmFetch = o.optBoolean("allow_llm_fetch", DEFAULT_ALLOW_LLM_FETCH);
+            boolean allowLlmExec = o.optBoolean("allow_llm_exec", DEFAULT_ALLOW_LLM_EXEC);
 
             int maxFetchIterations = o.optInt("max_fetch_iterations", DEFAULT_MAX_FETCH_ITERATIONS);
             if (maxFetchIterations < 0) {
@@ -235,6 +242,8 @@ public final class AppConfig {
             Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "allow_llm_fetch: " + allowLlmFetch
                     + (o.has("allow_llm_fetch") ? " (явно)" : " (по умолчанию)")
+                    + ", allow_llm_exec: " + allowLlmExec
+                    + (o.has("allow_llm_exec") ? " (явно)" : " (по умолчанию)")
                     + ", max_fetch_iterations: " + maxFetchIterations
                     + (o.has("max_fetch_iterations") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
@@ -248,6 +257,7 @@ public final class AppConfig {
                     maxFileStorageBytes,
                     path.toAbsolutePath().toString(),
                     allowLlmFetch,
+                    allowLlmExec,
                     maxFetchIterations);
         } catch (IOException | RuntimeException e) {
             if (required) {
@@ -324,6 +334,7 @@ public final class AppConfig {
                 + ", inlineExtensions=" + inlineExtensions.size()
                 + ", think=" + think
                 + ", allowLlmFetch=" + allowLlmFetch
+                + ", allowLlmExec=" + allowLlmExec
                 + ", maxFetchIterations=" + maxFetchIterations
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)

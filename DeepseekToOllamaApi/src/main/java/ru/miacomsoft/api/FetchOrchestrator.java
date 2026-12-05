@@ -10,35 +10,18 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Оркестратор цикла «ответ LLM → [FETCH] директивы → дозагрузка контекста
- * → повторный ответ LLM» для одного HTTP-сообщения пользователя.
+ * → повторный ответ LLM».
  *
- * Видимость: каждая итерация и каждый fetch показываются клиенту через
- * SSE-события SseWriter.textDelta — поток тот же, что и у обычного ответа.
- *
- * Отменяемость:
- *   - isClosed (клиент отвалился) — проверяется перед каждой итерацией и
- *     перед каждой директивой;
- *   - RuntimeState.fetchCancelToken (команда `/cancel` в чате) — то же самое.
- *
- * Границы:
- *   - не более AppConfig.maxFetchIterations итераций уточнения (значение 0
- *     отключает дозагрузку — LLM получает один шанс ответить);
- *   - не более одной попытки fetch на директиву; ошибки fetch'ей попадают
- *     в контекст с пометкой [ERROR], но не прерывают цикл;
- *   - если все директивы итерации провалились — цикл останавливается,
- *     последний ответ считается финальным.
- *
- * Поведение без разрешения:
- *   - allow_llm_fetch=false → оркестратор выполняет одну итерацию и
- *     отдаёт ответ как есть, даже если в нём есть [FETCH]-строки.
+ * Вызов CommandRouter.tryExpandContext(d.directive(), /* fromLlm * / true)
+ * активирует проверку allowedForLlm() — например, exec: запрещена, если
+ * allow_llm_exec=false, даже если LLM о ней "знает".
  */
 public final class FetchOrchestrator {
 
-    /** Итог прогона — для логирования в handler. */
     public static final class Result {
-        public final boolean completed;   // true — отработал до finish()
-        public final String error;        // null если всё ок
-        public final int iterations;      // сколько итераций LLM выполнено
+        public final boolean completed;
+        public final String error;
+        public final int iterations;
 
         private Result(boolean completed, String error, int iterations) {
             this.completed = completed;
@@ -47,15 +30,10 @@ public final class FetchOrchestrator {
         }
     }
 
-    /** Максимальный размер контекста, добавляемого историей уточнения. */
     private static final int MAX_REFINE_CONTENT_CHARS = 64000;
 
     private FetchOrchestrator() {}
 
-    /**
-     * Запускает цикл. Открытие сообщения (sse.startMessage) делается здесь же,
-     * поэтому handler передаёт чистый SseWriter.
-     */
     public static Result run(
             JSONArray initialMessages,
             String ollamaModel,
@@ -70,7 +48,6 @@ public final class FetchOrchestrator {
 
         long startToken = RuntimeState.getFetchCancelToken();
 
-        // Копируем ссылки на сообщения (handler их больше не мутирует).
         JSONArray history = new JSONArray();
         for (int i = 0; i < initialMessages.length(); i++) {
             history.put(initialMessages.get(i));
@@ -78,8 +55,6 @@ public final class FetchOrchestrator {
 
         sse.startMessage(displayModel);
 
-        // Фоновый heartbeat — чтобы клиент не рвал соединение во время
-        // загрузки модели Ollama на первой итерации или на последующих.
         final java.util.concurrent.atomic.AtomicBoolean stopHb =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         Thread heartbeat = new Thread(() -> {
@@ -104,7 +79,6 @@ public final class FetchOrchestrator {
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
                         + ": sending " + history.length() + " messages to Ollama");
 
-                // ---------- Отправка запроса в Ollama ----------
                 JSONObject ollamaReq = new JSONObject();
                 ollamaReq.put("model", ollamaModel);
                 ollamaReq.put("messages", history);
@@ -144,7 +118,7 @@ public final class FetchOrchestrator {
                         }
 
                         @Override
-                        public void onEnd() { /* финализируем сами */ }
+                        public void onEnd() { }
 
                         @Override
                         public void onError(Throwable t) {
@@ -162,7 +136,6 @@ public final class FetchOrchestrator {
                     return new Result(false, streamError[0], iter + 1);
                 }
 
-                // ---------- Парсинг директив ----------
                 String answer = answerSb.toString();
                 List<LlmFetchDirective> directives = LlmFetchDirective.parse(answer);
 
@@ -181,7 +154,6 @@ public final class FetchOrchestrator {
                     return new Result(false, "cancelled", iter + 1);
                 }
 
-                // ---------- Выполнение fetch'ей ----------
                 sse.textDelta("\n\n⏳ Refinement " + (iter + 1) + "/" + maxIter
                         + ": " + directives.size() + " directive(s)…\n");
 
@@ -203,7 +175,8 @@ public final class FetchOrchestrator {
                     sse.textDelta("  ⏳ " + d.directive() + "\n");
 
                     try {
-                        String expanded = CommandRouter.tryExpandContext(d.directive());
+                        // fromLlm=true — включает проверку allowedForLlm()
+                        String expanded = CommandRouter.tryExpandContext(d.directive(), true);
                         if (expanded == null) {
                             throw new IOException("unknown directive: " + d.directive());
                         }
@@ -225,7 +198,6 @@ public final class FetchOrchestrator {
                     return new Result(true, null, iter + 1);
                 }
 
-                // ---------- Обрезка и запись в историю ----------
                 if (refineContent.length() > MAX_REFINE_CONTENT_CHARS) {
                     refineContent.setLength(MAX_REFINE_CONTENT_CHARS);
                     refineContent.append("\n… [refinement truncated to ")
@@ -238,8 +210,6 @@ public final class FetchOrchestrator {
                 sse.textDelta("\n--- continuing with refinement ---\n\n");
             }
 
-            // Сюда не должны попасть (цикл всегда возвращает внутри),
-            // но на всякий случай — финализируем.
             sse.finish("end_turn");
             return new Result(true, null, maxIter + 1);
         } finally {

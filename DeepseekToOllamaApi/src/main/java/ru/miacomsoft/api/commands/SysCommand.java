@@ -15,21 +15,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
 
-/**
- * Команда "sys:" — диагностика окружения без побочных эффектов.
- *
- *   sys:            — все разделы
- *   sys: os         — ОС
- *   sys: java       — JVM
- *   sys: ollama     — URL, модель, режим, доступность, LLM-fetch настройки
- *   sys: fetch      — состояние LLM-fetch (allow, max iter, cancel token, last read dir)
- *   sys: pending    — есть ли активная pending-сессия (sudo / shell)
- *   sys: mem        — heap
- *   sys: time       — аптайм, текущее время
- *
- * Только читает состояние; не мутирует ни RuntimeState, ни FileRegistry,
- * ни конфиг.
- */
 public class SysCommand implements Command {
 
     @Override
@@ -108,10 +93,6 @@ public class SysCommand implements Command {
                 + "Run bare `sys:` for all sections.";
     }
 
-    // ============================================================
-    //  Секции
-    // ============================================================
-
     private String sectionOs() {
         StringBuilder sb = new StringBuilder();
         sb.append("### OS\n\n");
@@ -173,6 +154,11 @@ public class SysCommand implements Command {
         sb.append("### LLM self-fetch\n\n");
         sb.append("- enabled (config): `").append(cfg.allowLlmFetch).append("`")
                 .append(cfg.allowLlmFetch ? "" : " *(LLM will not be told about [FETCH])*").append("\n");
+        sb.append("- exec: for LLM: `").append(cfg.allowLlmExec).append("`")
+                .append(cfg.allowLlmExec
+                        ? " *(LLM may run shell commands via [FETCH] exec:)*"
+                        : " *(LLM does NOT know about exec:, and it will be rejected if attempted)*")
+                .append("\n");
         sb.append("- max iterations (config): `").append(cfg.maxFetchIterations).append("`\n");
         sb.append("- cancel token: `").append(token).append("`")
                 .append(" *(incremented by /cancel; active orchestrator aborts on change)*\n");
@@ -184,8 +170,9 @@ public class SysCommand implements Command {
             sb.append("- last read directory: *(none yet)*\n");
         }
         sb.append("\nDirective format: `[FETCH] read:<path>`, ")
-                .append("`[FETCH] readdir:<path>`, `[FETCH] curl:<curl-args>` ")
-                .append("— each on its own line. ")
+                .append("`[FETCH] readdir:<path>`, `[FETCH] curl:<curl-args>`")
+                .append(cfg.allowLlmExec ? ", `[FETCH] exec:<cmd>`" : "")
+                .append(" — each on its own line. ")
                 .append("Progress is shown in chat as `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`.\n");
         return sb.toString();
     }

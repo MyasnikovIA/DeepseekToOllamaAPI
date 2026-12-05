@@ -14,12 +14,10 @@ import java.util.Locale;
 /**
  * Центральный реестр команд и контекст-экспандеров.
  *
- * Порядок обработки входящего сообщения:
- *   1. /cancel, /stop — универсальная остановка (pending shell + fetch-цикл).
- *   2. Pending-сессия (sudo-пароль / интерактивный shell).
- *   3. Терминальные команды (help, sh:, cd:, ...).
- *   4. Если до этого не сработало — handler пробует tryExpandContext()
- *      (read:, readdir:, curl:) и идёт в LLM.
+ * tryExpandContext(input, fromLlm):
+ *   - fromLlm=false — пользовательский ввод в чат; любой экспандер разрешён;
+ *   - fromLlm=true  — директива [FETCH] от LLM; экспандер должен
+ *                     вернуть allowedForLlm()=true, иначе — IOException.
  */
 public final class CommandRouter {
 
@@ -39,7 +37,8 @@ public final class CommandRouter {
     private static final List<ContextExpander> EXPANDERS = List.of(
             new ReadCommand(),
             new ReadDirCommand(),
-            new CurlCommand()
+            new CurlCommand(),
+            new ExecCommand()           // ← новое
     );
 
     private CommandRouter() {}
@@ -49,8 +48,8 @@ public final class CommandRouter {
         String trimmed = lastUserText.trim();
         if (trimmed.isEmpty()) return false;
 
-        // ---------- 1. Универсальная отмена ----------
         String lower = trimmed.toLowerCase(Locale.ROOT);
+
         if (lower.equals("/cancel") || lower.equals("/stop")) {
             RuntimeState.requestFetchCancel();
             CommandExecutor.killCurrent();
@@ -58,7 +57,6 @@ public final class CommandRouter {
             return true;
         }
 
-        // ---------- 2. Pending session ----------
         if (CommandExecutor.hasPendingSession()) {
             boolean killAlias = lower.equals("sh:kill") || lower.equals("sh:stop")
                     || lower.equals("cmd:kill") || lower.equals("cmd:stop");
@@ -71,7 +69,6 @@ public final class CommandRouter {
             return true;
         }
 
-        // ---------- 3. Regular commands ----------
         for (Command cmd : COMMANDS) {
             if (cmd.matches(trimmed)) {
                 cmd.execute(ex, trimmed);
@@ -81,12 +78,25 @@ public final class CommandRouter {
         return false;
     }
 
+    /** Пользовательский ввод: все экспандеры разрешены. */
     public static String tryExpandContext(String input) throws IOException {
+        return tryExpandContext(input, false);
+    }
+
+    /**
+     * @param fromLlm true — вызов из [FETCH]-директивы (проверяется allowedForLlm);
+     *                false — прямой ввод пользователя.
+     */
+    public static String tryExpandContext(String input, boolean fromLlm) throws IOException {
         if (input == null) return null;
         String trimmed = input.trim();
         if (trimmed.isEmpty()) return null;
         for (ContextExpander e : EXPANDERS) {
             if (e.matches(trimmed)) {
+                if (fromLlm && !e.allowedForLlm()) {
+                    throw new IOException("directive not allowed for LLM: " + trimmed
+                            + " (check config.json)");
+                }
                 return e.expand(trimmed);
             }
         }

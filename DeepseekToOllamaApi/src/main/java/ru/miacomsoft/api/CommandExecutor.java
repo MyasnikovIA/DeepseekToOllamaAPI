@@ -20,35 +20,46 @@ public class CommandExecutor {
         void onOutput(String text);
     }
 
+    /**
+     * Результат executeCapture: отдельно exit code, вывод и флаг таймаута.
+     * Используется контекст-экспандером `exec:` (см. ExecCommand).
+     */
+    public static final class CaptureResult {
+        public final int     exitCode;   // -1 при timeout/kill/ошибке
+        public final String  output;     // merged stdout+stderr (UTF-8)
+        public final boolean timedOut;
+        public final boolean cancelled;
+
+        public CaptureResult(int exitCode, String output, boolean timedOut, boolean cancelled) {
+            this.exitCode = exitCode;
+            this.output = output;
+            this.timedOut = timedOut;
+            this.cancelled = cancelled;
+        }
+    }
+
     private static volatile Process currentProcess = null;
 
     private static final Pattern ANSI_PATTERN = Pattern.compile(
             "\u001B(?:\\[[0-9;?]*[a-zA-Z]|\\][0-9][^\\u0007]*\\u0007)");
 
-    /**
-     * Приглашение к вводу. Покрывает sudo / ssh / gpg / подтверждения apt и т.п.
-     */
     private static final Pattern INPUT_PROMPT = Pattern.compile(
             "(?i)" +
-                    "\\[sudo\\]\\s*password" +          // [sudo] password for user:
-                    "|\\benter\\s+password" +          // Enter password:
-                    "|\\bpassword\\s*:" +              // Password: / password for foo:
-                    "|\\bpassphrase\\b" +              // Passphrase for key ...
-                    "|\\[Y/n\\]" +                     // apt "Do you want to continue? [Y/n]"
+                    "\\[sudo\\]\\s*password" +
+                    "|\\benter\\s+password" +
+                    "|\\bpassword\\s*:" +
+                    "|\\bpassphrase\\b" +
+                    "|\\[Y/n\\]" +
                     "|\\[y/N\\]" +
                     "|\\[yes/no\\]" +
-                    "|\\bare\\s+you\\s+sure\\b"        // Are you sure you want to ...?
+                    "|\\bare\\s+you\\s+sure\\b"
     );
 
-    /** Как долго процессу даётся «тишины» после prompt'а, прежде чем считаем, что он ждёт stdin. */
     private static final long PAUSE_PROBE_MS = 200L;
-
-    /** TTL ожидающей сессии — 5 минут. */
     private static final long PENDING_TTL_MS = 5L * 60L * 1000L;
 
-    // ============================================================
-    //  Pending session
-    // ============================================================
+    /** Лимит захваченного вывода для executeCapture. */
+    private static final int MAX_CAPTURE_CHARS = 1_000_000;
 
     private static final class PendingSession {
         Process process;
@@ -56,7 +67,7 @@ public class CommandExecutor {
         BufferedReader stdout;
         Charset charset;
         long startedAt;
-        boolean shellMode;     // true для sudo su / sudo -i / bash и т.п.
+        boolean shellMode;
     }
 
     private static volatile PendingSession pendingSession = null;
@@ -65,7 +76,6 @@ public class CommandExecutor {
         return System.getProperty("os.name").toLowerCase().contains("win");
     }
 
-    /** Есть ли процесс, ждущий stdin. Безопасно вызывать из любого потока. */
     public static boolean hasPendingSession() {
         PendingSession ps = pendingSession;
         if (ps == null) return false;
@@ -82,7 +92,6 @@ public class CommandExecutor {
         return true;
     }
 
-    /** Информация для диагностики ("/status") — может быть null. */
     public static String getPendingInfo() {
         PendingSession ps = pendingSession;
         if (ps == null) return null;
@@ -96,7 +105,6 @@ public class CommandExecutor {
         if (ps != null && currentProcess == ps.process) currentProcess = null;
     }
 
-    /** Убивает текущий процесс и (если есть) ожидающую сессию. */
     public static void killCurrent() {
         Process p = currentProcess;
         if (p != null && p.isAlive()) {
@@ -112,11 +120,6 @@ public class CommandExecutor {
         currentProcess = null;
     }
 
-    /**
-     * Отправляет строку в stdin ожидающего процесса и продолжает читать его вывод.
-     * Если процесс снова напечатает prompt — снова уйдёт в pending.
-     * Если /exit в shell-mode — пишет "exit\n" и ждёт завершения.
-     */
     public static void resumeWithInput(String input, OutputCallback callback, BooleanSupplier isCancelled) {
         PendingSession ps = pendingSession;
         pendingSession = null;
@@ -148,7 +151,7 @@ public class CommandExecutor {
     }
 
     // ============================================================
-    //  Основной вход
+    //  Терминальный путь (sh: / cmd:) — с pending-сессиями
     // ============================================================
 
     public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
@@ -191,7 +194,6 @@ public class CommandExecutor {
         } catch (Exception e) {
             callback.onOutput("\n[Execution error: " + e.getMessage() + "]");
         } finally {
-            // Сохраняем currentProcess, если он ушёл в pending — до resume/kill/next execute.
             PendingSession ps = pendingSession;
             if (ps == null || ps.process != currentProcess) {
                 currentProcess = null;
@@ -199,25 +201,13 @@ public class CommandExecutor {
         }
     }
 
-    /**
-     * true, если команда запускает интерактивную оболочку — такую как
-     * sudo su / sudo -i / sudo bash / bash / sh. Для неё PendingSession
-     * остаётся «живым» после пароля: все последующие сообщения
-     * пользователя будут уходить в stdin shell'а.
-     */
     private static boolean isInteractiveShell(String command) {
         if (command == null) return false;
         String lower = command.toLowerCase(Locale.ROOT).trim();
-        // sudo su / sudo -i / sudo bash / sudo sh
         if (lower.matches(".*\\bsudo\\s+(-i|--login|su|bash|sh|zsh|fish)\\b.*")) return true;
-        // чистая оболочка (без -c)
         if (lower.matches("^(bash|sh|zsh|fish)(\\s+-i)?\\s*$")) return true;
         return false;
     }
-
-    // ============================================================
-    //  Чтение stdout до выхода или до паузы-на-ввод
-    // ============================================================
 
     private static void readUntilExitOrPrompt(Process process, BufferedReader reader, Writer stdin,
                                               Charset cs, boolean shellMode,
@@ -242,8 +232,6 @@ public class CommandExecutor {
                     promptSuspected = INPUT_PROMPT.matcher(chunk).find();
                 }
 
-                // В shell-режиме — всегда парковаться, как только вывод «затих»,
-                // даже если prompt не был распознан (например su печатает "# ").
                 if (shellMode && process.isAlive()) {
                     try { Thread.sleep(PAUSE_PROBE_MS); } catch (InterruptedException ignored) {}
                     if (!reader.ready()) {
@@ -282,6 +270,100 @@ public class CommandExecutor {
             callback.onOutput("\n[shell ready — type /exit to close]\n");
         } else {
             callback.onOutput("\n[waiting for input... type /cancel to abort]\n");
+        }
+    }
+
+    // ============================================================
+    //  Неинтерактивный захват (exec:) — НЕ трогает pending/currentProcess
+    // ============================================================
+
+    /**
+     * Запускает команду, захватывает stdout+stderr (merged), возвращает
+     * CaptureResult. stdin процесса немедленно закрывается: если команда
+     * пытается читать stdin (sudo, ssh, cat без аргумента, ...), она
+     * получит EOF и завершится ошибкой — это ожидаемое поведение для
+     * LLM-issued команд.
+     *
+     * НЕ взаимодействует с терминальными pending-сессиями: параллельный
+     * `sh:` или `sudo` не пострадает и не будет перехвачен.
+     *
+     * Учитывает /cancel: периодически сверяет RuntimeState.getFetchCancelToken()
+     * с захваченным в начале. Если токен изменился — процесс убивается,
+     * возвращается CaptureResult(cancelled=true).
+     */
+    public static CaptureResult executeCapture(String command, long timeoutSeconds) {
+        List<String> cmdList;
+        Charset cs = StandardCharsets.UTF_8;
+
+        if (isWindows()) {
+            cmdList = List.of("cmd.exe", "/c", "chcp 65001 >nul & " + command);
+        } else {
+            cmdList = List.of("/bin/sh", "-c", command);
+        }
+
+        long startToken = RuntimeState.getFetchCancelToken();
+
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmdList);
+            pb.redirectErrorStream(true);
+
+            String wd = RuntimeState.getWorkingDirectory();
+            if (wd != null && !wd.isBlank()) {
+                File dir = new File(wd);
+                if (dir.isDirectory()) pb.directory(dir);
+            }
+
+            Process process = pb.start();
+
+            // Закрываем stdin, чтобы интерактивные команды не «висели».
+            try { process.getOutputStream().close(); } catch (IOException ignored) {}
+
+            StringBuilder output = new StringBuilder();
+            boolean truncated = false;
+            boolean cancelled = false;
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), cs))) {
+                char[] buf = new char[1024];
+                int len;
+                while ((len = reader.read(buf)) > 0) {
+                    if (RuntimeState.getFetchCancelToken() != startToken) {
+                        cancelled = true;
+                        process.destroyForcibly();
+                        break;
+                    }
+                    if (output.length() + len > MAX_CAPTURE_CHARS) {
+                        int remaining = MAX_CAPTURE_CHARS - output.length();
+                        if (remaining > 0) output.append(buf, 0, remaining);
+                        truncated = true;
+                        process.destroyForcibly();
+                        break;
+                    }
+                    output.append(buf, 0, len);
+                }
+            }
+
+            if (cancelled) {
+                return new CaptureResult(-1,
+                        output + "\n[CANCELLED by /cancel]",
+                        false, true);
+            }
+
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                return new CaptureResult(-1,
+                        output + "\n[TIMEOUT: command killed after " + timeoutSeconds + "s]",
+                        true, false);
+            }
+
+            int exit = process.exitValue();
+            if (truncated) {
+                output.append("\n[OUTPUT TRUNCATED at ").append(MAX_CAPTURE_CHARS).append(" chars]");
+            }
+            return new CaptureResult(exit, output.toString(), false, false);
+
+        } catch (Exception e) {
+            return new CaptureResult(-1, "[Execution error: " + e.getMessage() + "]", false, false);
         }
     }
 }
