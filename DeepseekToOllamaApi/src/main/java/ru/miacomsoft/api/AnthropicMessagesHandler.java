@@ -21,6 +21,12 @@ import java.util.regex.Pattern;
  *
  * Транслирует Anthropic Messages API → Ollama /api/chat и обратно.
  *
+ * Модель берётся из поля "model" в теле запроса. Если поля нет —
+ * используется RuntimeState.getActiveModel(). При первом запросе с новой
+ * моделью RuntimeState обновляется, чтобы последующие запросы без "model"
+ * попадали в ту же модель (и чтобы флаг "active" в GET /models был
+ * корректным).
+ *
  * Перехват команд вынесен в {@link CommandRouter}.
  * SSE-писатель вынесен в {@link SseWriter}.
  */
@@ -61,21 +67,22 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        // ---------- 1) ПЕРЕХВАТ КОМАНД (help / sh: / url: / model: / file: / sys: / macro: / log:) ----------
+        // ---------- 1) ПЕРЕХВАТ КОМАНД (help / sh: / url: / model: / file: / sys: / macro: / log: …) ----------
         String lastUserText = getLastUserText(req);
         if (CommandRouter.tryExecute(ex, lastUserText)) {
             return;
         }
 
-        // ---------- 2) ПРОВЕРКА НА РЕЖИМ ЭМБЕДДИНГОВ ----------
-        String modelName = RuntimeState.getActiveModel();
+        // ---------- 2) АКТИВНАЯ МОДЕЛЬ (из запроса, fallback на RuntimeState) ----------
+        String modelName = resolveRequestedModel(req);
 
+        // ---------- 3) ПРОВЕРКА НА РЕЖИМ ЭМБЕДДИНГОВ ----------
         if (RuntimeState.isEmbeddingMode() && lastUserText != null && !lastUserText.trim().isEmpty()) {
             handleEmbedding(ex, modelName, lastUserText);
             return;
         }
 
-        // ---------- 3) ОБЫЧНЫЙ ЧАТ ----------
+        // ---------- 4) ОБЫЧНЫЙ ЧАТ ----------
         boolean clientThinking = false;
         JSONObject thinkingObj = req.optJSONObject("thinking");
         if (thinkingObj != null && "enabled".equalsIgnoreCase(thinkingObj.optString("type", ""))) {
@@ -96,7 +103,7 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
-        Log.info(LogSubsystem.MSG, "in messages=" + parsed.historyCount
+        System.out.println("[MSG] in messages=" + parsed.historyCount
                 + ", omitted=" + parsed.omittedCount
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
@@ -158,6 +165,31 @@ public final class AnthropicMessagesHandler {
         }
     }
 
+    /**
+     * Определяет модель для запроса:
+     *   - если в теле есть "model" → используем его и обновляем RuntimeState
+     *     (с проверкой на изменение, чтобы не спамить лог при повторных запросах);
+     *   - иначе берём текущую активную модель из RuntimeState.
+     *
+     * Обновление RuntimeState нужно для:
+     *   1. корректного флага "active" в GET /models;
+     *   2. режима эмбеддингов (isEmbeddingMode) — если клиент переключился
+     *      на embedding-модель, следующий запрос должен уйти в handleEmbedding;
+     *   3. fallback для клиентов, которые не шлют "model" в теле.
+     */
+    private static String resolveRequestedModel(JSONObject req) {
+        String requested = req.optString("model", "").trim();
+        String active = RuntimeState.getActiveModel();
+        if (requested.isEmpty()) {
+            return active;
+        }
+        if (!requested.equals(active)) {
+            RuntimeState.setActiveModel(requested);
+            System.out.println("[MSG] model from request: " + active + " → " + requested);
+        }
+        return requested;
+    }
+
     private static String toAnthropicStopReason(String ollamaReason) {
         return "length".equals(ollamaReason) ? "max_tokens" : "end_turn";
     }
@@ -167,7 +199,7 @@ public final class AnthropicMessagesHandler {
     // ============================================================
 
     private static void handleEmbedding(HttpExchange ex, String modelName, String text) throws IOException {
-        Log.info(LogSubsystem.EMBED, "Generating vector for text length=" + text.length()
+        System.out.println("[EMBED] Generating vector for text length=" + text.length()
                 + " using model=" + modelName);
 
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
