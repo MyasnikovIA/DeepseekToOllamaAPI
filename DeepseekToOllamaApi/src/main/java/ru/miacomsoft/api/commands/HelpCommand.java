@@ -71,14 +71,21 @@ public class HelpCommand implements Command {
                     .append(e.getDescription()).append(" |\n");
         }
 
-        sb.append("\n**Path prefixes:**\n");
+        sb.append("\n**Path prefixes for `read:` / `readdir:`:**\n");
         sb.append("- `path` or `./path` — relative to working directory (see `cd:`)\n");
         sb.append("- `~/path` — relative to user home\n");
         sb.append("- `/abs/path` or `c:\\abs\\path` — absolute\n");
         sb.append("- `@path` or `@../path` — relative to the **directory of the last read file** ")
                 .append("(tracked automatically; used to follow references found inside another file)\n");
 
-        sb.append("\n*Put a follow-up question on the second line, e.g. `read:file.txt`↵`Summarize`.*\n");
+        sb.append("\n**Context expanders: putting a follow-up on the second line**\n");
+        sb.append("```\nread:src/Main.java\nОбъясни этот код\n```\n");
+        sb.append("```\ncurl: -H \"Accept: application/json\" https://api.example.com/v1/items\n")
+                .append("Опиши структуру ответа\n```\n");
+
+        sb.append("\n**Security:** `curl:` args are embedded into the LLM context. ")
+                .append("For requests with secrets (Bearer tokens, passwords, `-u user:pass`), ")
+                .append("use `sh:curl ...` — terminal command output does NOT go to the LLM.\n");
 
         sb.append("\n**Note:** In Embedding mode (when a model like `nomic-embed-text` is active), ")
                 .append("any text sent will be converted to a vector of numbers.\n");

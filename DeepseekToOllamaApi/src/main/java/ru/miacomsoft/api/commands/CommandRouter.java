@@ -27,7 +27,8 @@ public final class CommandRouter {
 
     private static final List<ContextExpander> EXPANDERS = List.of(
             new ReadCommand(),
-            new ReadDirCommand()
+            new ReadDirCommand(),
+            new CurlCommand()          // ← новое
     );
 
     private CommandRouter() {}
@@ -37,7 +38,6 @@ public final class CommandRouter {
         String trimmed = lastUserText.trim();
         if (trimmed.isEmpty()) return false;
 
-        // 1. Pending session (sudo password / shell)
         if (CommandExecutor.hasPendingSession()) {
             String lower = trimmed.toLowerCase(Locale.ROOT);
             boolean cancel = lower.equals("/cancel")
@@ -47,13 +47,11 @@ public final class CommandRouter {
                 CommandExecutor.killCurrent();
                 respondWithText(ex, "✅ Pending process killed.\n");
             } else {
-                // /exit обрабатывается внутри resumeWithInput в shell-режиме.
                 executePendingInput(ex, trimmed);
             }
             return true;
         }
 
-        // 2. Regular commands
         for (Command cmd : COMMANDS) {
             if (cmd.matches(trimmed)) {
                 cmd.execute(ex, trimmed);
