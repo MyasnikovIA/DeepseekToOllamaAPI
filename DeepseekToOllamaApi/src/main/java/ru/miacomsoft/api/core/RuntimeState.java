@@ -14,6 +14,7 @@ public final class RuntimeState {
     private static volatile String activeModel = AppConfig.DEFAULT_MODEL;
     private static volatile boolean embeddingMode = false;
     private static volatile String lastDbConnection = null;
+    private static volatile String workspaceDirOverride = null;
 
     private static final Map<String, String> macros = new ConcurrentHashMap<>();
     private static volatile String workingDirectory = System.getProperty("user.dir", ".");
@@ -45,6 +46,27 @@ public final class RuntimeState {
             workingDirectory = dir;
             Log.info(LogSubsystem.RUNTIME, "Working directory: " + workingDirectory);
         }
+    }
+
+    // ============================================================
+    //  Workspace Directory (для создания файлов)
+    // ============================================================
+
+    public static String getWorkspaceDir() {
+        if (workspaceDirOverride != null) return workspaceDirOverride;
+        return AppConfig.current().workspaceDir;
+    }
+
+    public static void setWorkspaceDir(String dir) {
+        if (dir != null && !dir.isBlank()) {
+            workspaceDirOverride = dir;
+            Log.info(LogSubsystem.RUNTIME, "Workspace directory overridden: " + workspaceDirOverride);
+        }
+    }
+
+    public static void resetWorkspaceDir() {
+        workspaceDirOverride = null;
+        Log.info(LogSubsystem.RUNTIME, "Workspace directory reset to config: " + AppConfig.current().workspaceDir);
     }
 
     public static String getLastReadDirectory() { return lastReadDirectory; }

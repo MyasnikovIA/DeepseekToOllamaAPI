@@ -45,6 +45,10 @@ public final class AnthropicPrompt {
         String mem = memoryBlock();
         if (!mem.isEmpty()) protocol.append("\n").append(mem);
 
+        if (cfg.allowLlmWrite) {
+            protocol.append("\n").append(workspaceBlock());
+        }
+
         protocol.append("\n").append(examplesBlock(conn));
 
         if (base.isEmpty()) return protocol.toString();
@@ -78,7 +82,7 @@ public final class AnthropicPrompt {
                 "user's question depends on content you do not currently have.",
                 "",
                 "Emit one or more directives on their own lines, each starting with [FETCH]",
-                "followed immediately by the fetch command. There are two CATEGORIES:",
+                "followed immediately by the fetch command. There are three CATEGORIES:",
                 "",
                 "A) CONTEXT-ONLY (content is loaded into your context; the human user",
                 "   does NOT see the content directly — only a short progress line):",
@@ -102,7 +106,11 @@ public final class AnthropicPrompt {
                 "     [FETCH] show:<path>            — read a file (or list a dir) and DISPLAY it",
                 "     [FETCH] grep:<text> [in <path>] [-i]",
                 "                                    — search for a text fragment in files under",
-                "                                      a directory (recursive)");
+                "                                      a directory (recursive)",
+                "     [FETCH] write:<path> \\n <content>",
+                "                                    — CREATE or overwrite a file with the given content.",
+                "                                      If the path has subdirectories, they are created automatically.",
+                "     [FETCH] delete:<path>          — delete a file or empty directory.");
     }
 
     private static String execBlock() {
@@ -122,6 +130,9 @@ public final class AnthropicPrompt {
                 "     • read: / readdir: / curl: — when YOU need the content but the user",
                 "       does not need to see it.",
                 "     • show: — when you want to PRESENT a file's contents to the user.",
+                "     • write: — when you need to CREATE or MODIFY a file (e.g., code, HTML, text).",
+                "       Pass the content immediately after a newline.",
+                "     • delete: — when you need to REMOVE a file.",
                 "     • grep: — when you need to FIND where some symbol lives.",
                 "     • sql:  — when you need data from a relational database (see DATABASES below).",
                 "     • recall:key:<name> / recall:search:<query> — when the user asks about",
@@ -133,11 +144,12 @@ public final class AnthropicPrompt {
     private static String pathsBlock() {
         return String.join("\n",
                 "",
-                "Path rules for read:/readdir:/show:/grep:",
-                "  • `path` or `./path` — relative to the working directory.",
+                "Path rules for read:/readdir:/show:/write:/delete:/grep:",
+                "  • `path` or `./path` — relative to the WORKSPACE directory (see WORKSPACE below).",
                 "  • `~/path` — relative to the user home.",
                 "  • `/abs/path` or `C:\\\\abs\\\\path` — absolute.",
-                "  • `@path` — relative to the directory of the LAST read file.");
+                "  • `@path` — relative to the directory of the LAST read file.",
+                "  • `@<name>/path` — relative to a NAMED DIRECTORY (e.g. `@web/index.html`).");
     }
 
     private static String examplesBlock(String conn) {
@@ -147,13 +159,29 @@ public final class AnthropicPrompt {
                 "  [FETCH] read:@../config/settings.xml",
                 "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
                 "  [FETCH] show:@../config/settings.xml",
+                "  [FETCH] write:src/Main.java \\n public class Main { ... }",
+                "  [FETCH] write:@web/index.html \\n <html><body>...</body></html>",
                 "  [FETCH] sql:" + conn + " SELECT id, name FROM users WHERE id = 42",
                 "  [FETCH] recall:key:prod-db",
-                "  [FETCH] recall:search:connection parameters for staging",
                 "",
                 "If you do not need additional context, answer normally and do NOT emit any",
                 "[FETCH] directives.",
                 "[/FETCH-PROTOCOL]");
+    }
+
+    private static String workspaceBlock() {
+        AppConfig cfg = AppConfig.current();
+        return String.join("\n",
+                "",
+                "WORKSPACE & FILE CREATION — IMPORTANT:",
+                "  • You have the ability to CREATE and DELETE files using `[FETCH] write:` and `[FETCH] delete:`.",
+                "  • If you create a file with a RELATIVE path (e.g., `write:src/Main.java`), it will be",
+                "    created inside the WORKSPACE directory: `" + cfg.workspaceDir + "`.",
+                "  • When the user asks you to write a file, ALWAYS use `[FETCH] write:<path>` and output",
+                "    the file content on the NEXT line.",
+                "  • If the user asks to place the file in a specific directory (e.g., 'web content'),",
+                "    use a NAMED DIRECTORY if one is available (e.g., `@web/`).",
+                "  • Available named directories (if any) will be listed in the DATABASES block.");
     }
 
     private static String dbBlock(String conn, String dialect) {
@@ -212,14 +240,11 @@ public final class AnthropicPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
-        // ============================================================
-        //  НОВЫЙ БЛОК: ПРАВИЛА ПРО КОМАНДЫ И ФАЙЛЫ
-        // ============================================================
         sb.append("\nCOMMANDS VS EXPANDERS — CRITICAL:\n");
         sb.append("  • `ddl:`, `db:`, `frm:`, `model:` are STANDALONE COMMANDS. They CANNOT be\n");
         sb.append("    used inside `[FETCH]`. If you need to run them, just output the command\n");
         sb.append("    on its own line (without `[FETCH]`), or ask the user to run it.\n");
-        sb.append("  • `[FETCH]` is ONLY for expanders: read:, readdir:, show:, grep:, curl:, sql:,\n");
+        sb.append("  • `[FETCH]` is ONLY for expanders: read:, readdir:, show:, write:, delete:, grep:, curl:, sql:,\n");
         sb.append("    exec:, recall:, remember:.\n");
 
         sb.append("\nLOCAL FILES VS DATABASE OBJECTS — CRITICAL:\n");
@@ -227,10 +252,8 @@ public final class AnthropicPrompt {
         sb.append("  • Local files with extensions `.frm`, `.xml`, `.txt`, `.java` etc. are NOT\n");
         sb.append("    database objects. You CANNOT get DDL for them.\n");
         sb.append("  • To view a local file, use `[FETCH] show:<path>` or `[FETCH] read:<path>`.\n");
-        sb.append("  • If the content of a file is ALREADY present in the chat history (e.g. you\n");
-        sb.append("    already ran `[FETCH] show:...` for it), analyze it DIRECTLY. Do NOT try to\n");
-        sb.append("    fetch it again or fetch its DDL.\n");
-        // ============================================================
+        sb.append("  • If the content of a file is ALREADY present in the chat history, analyze it\n");
+        sb.append("    DIRECTLY. Do NOT try to fetch it again or fetch its DDL.\n");
 
         sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
         sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
@@ -339,12 +362,12 @@ public final class AnthropicPrompt {
         String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
         switch (t) {
             case "oracle":
-                return "SELECT * FROM users WHERE ROWNUM <= 20";
+                return "SELECT id, name FROM users WHERE ROWNUM <= 20";
             case "postgresql":
             case "sqlite":
-                return "SELECT * FROM users LIMIT 20";
+                return "SELECT id, name FROM users LIMIT 20";
             default:
-                return "SELECT * FROM users FETCH FIRST 20 ROWS ONLY";
+                return "SELECT id, name FROM users FETCH FIRST 20 ROWS ONLY";
         }
     }
 
@@ -368,10 +391,12 @@ public final class AnthropicPrompt {
             sb.append("You may also STORE new entries with a directive on its own line:\n");
             sb.append("  [FETCH] remember:<key> = <value>\n");
             sb.append("  [FETCH] remember:<key> <category> = <value>\n");
-            sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\".\n");
+            sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\", \"named_directory\".\n");
             sb.append("Category `db_connection` additionally auto-registers the value in the ");
             sb.append("database registry (see DATABASES block above). Value format for that case: ");
             sb.append("`jdbc:<url> user=<u> password=<p> [type=<oracle|postgresql|sqlite>]`.\n");
+            sb.append("Category `named_directory` auto-registers the value as a named directory for file creation. ");
+            sb.append("Value format: `C:\\path\\to\\dir`.\n");
             sb.append("Writes are permitted by config (`allow_llm_memory_write=true`).\n");
         } else {
             sb.append("Write to memory is DISABLED for you (`allow_llm_memory_write=false`); ")

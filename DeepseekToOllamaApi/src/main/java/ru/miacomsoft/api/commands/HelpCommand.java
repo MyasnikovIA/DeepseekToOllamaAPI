@@ -76,10 +76,35 @@ public class HelpCommand implements Command {
         sb.append("\n**Видимость — что куда попадает:**\n");
         sb.append("- `read:` / `readdir:` / `curl:` — контент идёт ТОЛЬКО в контекст LLM. ")
                 .append("Пользователь видит короткий прогресс (`⏳` + `✅ Got N chars`).\n");
-        sb.append("- `exec:` / `show:` — контент стримится в чат пользователю И записывается ")
+        sb.append("- `exec:` / `show:` / `write:` / `delete:` — контент стримится в чат пользователю И записывается ")
                 .append("в историю LLM, поэтому учитывается во всех дальнейших ответах.\n");
         sb.append("- `sh:` — интерактивный терминал, вывод виден только пользователю ")
                 .append("(в LLM НЕ идёт).\n");
+
+        sb.append("\n### Workspace & File Creation\n\n");
+        sb.append("- **Workspace directory:** `").append(cfg.workspaceDir).append("`\n");
+        sb.append("  *(Все относительные пути при создании файлов через `write:` будут созданы здесь)*\n\n");
+
+        if (!cfg.namedDirectories.isEmpty()) {
+            sb.append("- **Named directories:**\n");
+            for (int i = 0; i < cfg.namedDirectories.length(); i++) {
+                var d = cfg.namedDirectories.optJSONObject(i);
+                if (d != null) {
+                    sb.append("  - `@").append(d.optString("name")).append("/` → `").append(d.optString("path")).append("`\n");
+                }
+            }
+        } else {
+            sb.append("- **Named directories:** *(none configured)*\n");
+        }
+        sb.append("\n**Примеры создания файлов:**\n");
+        sb.append("```text\n");
+        sb.append("write:src/Main.java\n");
+        sb.append("public class Main { ... }\n");
+        sb.append("```\n");
+        sb.append("```text\n");
+        sb.append("write:@web/index.html\n");
+        sb.append("<html><body>...</body></html>\n");
+        sb.append("```\n");
 
         sb.append("\n### LLM self-fetch\n\n");
         if (cfg.allowLlmFetch) {
@@ -87,6 +112,9 @@ public class HelpCommand implements Command {
             sb.append("- max iterations: ").append(cfg.maxFetchIterations).append("\n");
             sb.append("- `exec:` for LLM: ")
                     .append(cfg.allowLlmExec ? "✅ enabled" : "❌ disabled (`allow_llm_exec=false`)")
+                    .append("\n");
+            sb.append("- `write:` for LLM: ")
+                    .append(cfg.allowLlmWrite ? "✅ enabled" : "❌ disabled (`allow_llm_write=false`)")
                     .append("\n");
             sb.append("- shown as: `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`\n");
             sb.append("- interrupt: `/cancel`\n");

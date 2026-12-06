@@ -1,6 +1,8 @@
 package ru.miacomsoft.api.memory;
 
 import org.json.JSONArray;
+import ru.miacomsoft.api.core.DirectoryInfo;
+import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.db.DbConnectionInfo;
@@ -17,32 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Фасад над MemoryStore + вычисление embeddings через OllamaClient.
- *
- * Все публичные методы потокобезопасны (внутри synchronized-блоки).
- * Инициализируется один раз из Main: MemoryService.init().
- *
- * Дополнительно: запись с category="db_connection" автоматически
- * регистрируется в DbRegistry под именем key. Формат value:
- *
- *   jdbc:<url> [user=<u>] [password=<p>] [type=<oracle|postgresql|sqlite>] [driver=<fqcn>]
- *
- * Пример:
- *   memory: remember prod-db db_connection = jdbc:postgresql://db.local:5432/app user=app password=secret
- *
- * После этого LLM может использовать подключение как обычно:
- *   query_database {connection:"prod-db", sql:"SELECT ..."}
- *   [FETCH] sql:prod-db SELECT ...
- *
- * При старте прокси вызывает rehydrateDbConnections(): все записи
- * category="db_connection" переносятся в DbRegistry (source="memory"),
- * перекрывая одноимённые из config.json. Благодаря этому пользователь
- * может держать подключения ИСКЛЮЧИТЕЛЬНО в долговременной памяти —
- * они переживают рестарт процесса.
- *
- * При forget/clear подключения, пришедшие из памяти, снимаются с регистрации.
- */
 public final class MemoryService {
 
     private static volatile String embeddingModel;
@@ -143,11 +119,15 @@ public final class MemoryService {
                     + "' embedding=" + (emb == null ? "none" : emb.length + "d"));
 
             boolean dbRegistered = false;
+            boolean dirRegistered = false;
+
             if ("db_connection".equalsIgnoreCase(e.category)) {
                 dbRegistered = autoRegisterDbConnection(key, value, "memory");
+            } else if ("named_directory".equalsIgnoreCase(e.category)) {
+                dirRegistered = autoRegisterNamedDirectory(key, value, "memory");
             }
 
-            return Result.ok(saved, dbRegistered);
+            return Result.ok(saved, dbRegistered || dirRegistered);
         } catch (SQLException ex) {
             return Result.fail("store failed: " + ex.getMessage());
         }
@@ -186,15 +166,19 @@ public final class MemoryService {
         MemoryEntry e = store.get(key.trim());
         boolean ok = store.delete(key.trim());
 
-        if (ok && e != null && "db_connection".equalsIgnoreCase(e.category)) {
-            DbConnectionInfo reg = DbRegistry.get(e.key);
-            // Удаляем из реестра только если оно пришло из памяти —
-            // иначе можно случайно снести config-запись, когда пользователь
-            // просто забыл memory-дубликат.
-            if (reg != null && "memory".equals(reg.source)) {
-                DbRegistry.remove(e.key);
-                Log.info(LogSubsystem.RUNTIME,
-                        "auto-unregistered db connection: name='" + e.key + "' (source=memory)");
+        if (ok && e != null) {
+            if ("db_connection".equalsIgnoreCase(e.category)) {
+                DbConnectionInfo reg = DbRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source)) {
+                    DbRegistry.remove(e.key);
+                    Log.info(LogSubsystem.RUNTIME, "auto-unregistered db connection: name='" + e.key + "'");
+                }
+            } else if ("named_directory".equalsIgnoreCase(e.category)) {
+                DirectoryInfo reg = DirectoryRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source)) {
+                    DirectoryRegistry.remove(e.key);
+                    Log.info(LogSubsystem.RUNTIME, "auto-unregistered named directory: name='" + e.key + "'");
+                }
             }
         }
         return ok;
@@ -211,12 +195,17 @@ public final class MemoryService {
                 if (reg != null && "memory".equals(reg.source) && DbRegistry.remove(e.key) != null) {
                     autoUnregistered++;
                 }
+            } else if ("named_directory".equalsIgnoreCase(e.category)) {
+                DirectoryInfo reg = DirectoryRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source) && DirectoryRegistry.remove(e.key) != null) {
+                    autoUnregistered++;
+                }
             }
         }
         int n = store.deleteAll();
         if (autoUnregistered > 0) {
             Log.info(LogSubsystem.RUNTIME, "memory cleared: " + n + " entries removed, "
-                    + autoUnregistered + " db connections auto-unregistered");
+                    + autoUnregistered + " auto-unregistered resources");
         }
         return n;
     }
@@ -237,47 +226,43 @@ public final class MemoryService {
     }
 
     // ============================================================
-    //  Восстановление db_connections из памяти при старте
+    //  Восстановление из памяти при старте
     // ============================================================
 
-    /**
-     * Проходит по всем записям category="db_connection" в SQLite и регистрирует
-     * их в DbRegistry с source="memory". Перекрывает одноимённые из config.json
-     * (source="config") — так пользователь может «переопределить» конфиг из памяти.
-     *
-     * Вызывается из Main ПОСЛЕ DbRegistry.loadFromJson(cfg.dbConnections)
-     * и MemoryService.init().
-     *
-     * @return количество успешно восстановленных подключений.
-     */
     public static synchronized int rehydrateDbConnections() {
-        if (!enabled()) {
-            Log.info(LogSubsystem.RUNTIME,
-                    "rehydrateDbConnections: memory disabled — skipped");
-            return 0;
-        }
+        if (!enabled()) return 0;
         List<MemoryEntry> entries = store.listByCategory("db_connection");
-        if (entries.isEmpty()) {
-            Log.info(LogSubsystem.RUNTIME,
-                    "rehydrateDbConnections: no db_connection entries in memory");
-            return 0;
-        }
+        if (entries.isEmpty()) return 0;
 
-        int ok = 0;
-        int failed = 0;
+        int ok = 0, failed = 0;
         for (MemoryEntry e : entries) {
             boolean registered = autoRegisterDbConnection(e.key, e.value, "memory");
-            if (registered) ok++;
-            else failed++;
+            if (registered) ok++; else failed++;
         }
         Log.info(LogSubsystem.RUNTIME, "rehydrateDbConnections: registered=" + ok
                 + (failed > 0 ? ", failed=" + failed : "")
-                + ", total in registry: " + DbRegistry.summaryWithSources());
+                + ", total in registry: " + DbRegistry.size());
+        return ok;
+    }
+
+    public static synchronized int rehydrateNamedDirectories() {
+        if (!enabled()) return 0;
+        List<MemoryEntry> entries = store.listByCategory("named_directory");
+        if (entries.isEmpty()) return 0;
+
+        int ok = 0, failed = 0;
+        for (MemoryEntry e : entries) {
+            boolean registered = autoRegisterNamedDirectory(e.key, e.value, "memory");
+            if (registered) ok++; else failed++;
+        }
+        Log.info(LogSubsystem.RUNTIME, "rehydrateNamedDirectories: registered=" + ok
+                + (failed > 0 ? ", failed=" + failed : "")
+                + ", total in registry: " + DirectoryRegistry.size());
         return ok;
     }
 
     // ============================================================
-    //  Форматирование блоков для контекста LLM
+    //  Форматирование
     // ============================================================
 
     public static String buildMemoryBlock(List<MemoryEntry> entries, String queryDescription) {
@@ -316,42 +301,23 @@ public final class MemoryService {
     }
 
     // ============================================================
-    //  Авто-регистрация db_connection в DbRegistry
+    //  Авто-регистрация
     // ============================================================
 
-    /**
-     * Формат value: {@code jdbc:<url> [user=<u>] [password=<p>] [type=<t>] [driver=<d>]}.
-     * Если url не начинается с jdbc:, ищем токен jdbc: где-то в value.
-     * type/effectiveType определяются по URL, если не указано.
-     *
-     * @param source "memory" при вызове из remember()/rehydrate(), иное — не используется.
-     * @return true, если подключение было успешно зарегистрировано.
-     */
     private static boolean autoRegisterDbConnection(String key, String value, String source) {
         if (key == null || key.isBlank() || value == null || value.isBlank()) return false;
 
         List<String> tokens = tokenize(value);
-        if (tokens.isEmpty()) {
-            Log.warn(LogSubsystem.RUNTIME,
-                    "auto-register db_connection skipped: empty value for key='" + key + "'");
-            return false;
-        }
+        if (tokens.isEmpty()) return false;
 
         String url = null;
         for (String t : tokens) {
-            String lower = t.toLowerCase(Locale.ROOT);
-            // Ищем либо jdbc:, либо любой URI-формат (scheme://)
-            if (lower.startsWith("jdbc:") || lower.contains("://")) {
+            if (t.toLowerCase(Locale.ROOT).startsWith("jdbc:")) {
                 url = t;
                 break;
             }
         }
-        if (url == null) {
-            Log.warn(LogSubsystem.RUNTIME,
-                    "auto-register db_connection skipped: no 'jdbc:' or 'scheme://' URL found for key='"
-                            + key + "' value=" + truncate(value, 200));
-            return false;
-        }
+        if (url == null) return false;
 
         String type = "";
         String user = "";
@@ -369,33 +335,33 @@ public final class MemoryService {
                 case "password", "pass", "pwd" -> password = v;
                 case "type" -> type = v;
                 case "driver" -> driver = v;
-                default -> { /* игнорируем неизвестные поля */ }
+                default -> { }
             }
         }
 
-        // Конструктор DbConnectionInfo сам распарсит URI и достанет user/pass, если они были в URL
         DbConnectionInfo info = new DbConnectionInfo(
                 key, type, url, user, password,
                 source == null ? "memory" : source);
+        if (!info.isValid()) return false;
 
-        if (!info.isValid()) {
-            Log.warn(LogSubsystem.RUNTIME,
-                    "auto-register db_connection skipped: invalid info for key='" + key + "'");
-            return false;
-        }
-
-        boolean existed = DbRegistry.get(key) != null;
         DbRegistry.put(info);
-
         Log.info(LogSubsystem.RUNTIME, "auto-registered db connection from memory: name='"
-                + key + "' type=" + info.effectiveType() + " url=" + info.url
-                + (info.user.isEmpty() ? "" : " user=" + info.user)
-                + (info.password.isEmpty() ? "" : " password=<set>")
-                + (existed ? " (updated)" : ""));
+                + key + "' type=" + info.effectiveType() + " url=" + url);
         return true;
     }
 
-    /** Простая токенизация по пробелам с поддержкой двойных кавычек. */
+    private static boolean autoRegisterNamedDirectory(String key, String value, String source) {
+        if (key == null || key.isBlank() || value == null || value.isBlank()) return false;
+
+        DirectoryInfo info = new DirectoryInfo(key, value, source == null ? "memory" : source);
+        if (!info.isValid()) return false;
+
+        DirectoryRegistry.put(info);
+        Log.info(LogSubsystem.RUNTIME, "auto-registered named directory from memory: name='"
+                + key + "' path=" + value);
+        return true;
+    }
+
     private static List<String> tokenize(String s) {
         List<String> out = new ArrayList<>();
         StringBuilder cur = new StringBuilder();
@@ -411,11 +377,5 @@ public final class MemoryService {
         }
         if (cur.length() > 0) out.add(cur.toString());
         return out;
-    }
-
-    private static String truncate(String s, int max) {
-        if (s == null) return "";
-        String one = s.replaceAll("\\s+", " ").trim();
-        return one.length() > max ? one.substring(0, max) + "…" : one;
     }
 }

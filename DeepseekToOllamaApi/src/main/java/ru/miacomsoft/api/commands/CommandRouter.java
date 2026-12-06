@@ -15,6 +15,8 @@ public final class CommandRouter {
     private static final List<Command> COMMANDS = List.of(
             new HelpCommand(),
             new ConfigCommand(),
+            new WorkspaceCommand(), // <--- НОВАЯ КОМАНДА
+            new DirCommand(),       // <--- НОВАЯ КОМАНДА
             new ShCommand(),
             new CdCommand(),
             new ShutdownCommand(),
@@ -25,8 +27,8 @@ public final class CommandRouter {
             new MacroCommand(),
             new LogCommand(),
             new DbCommand(),
-            new DdlCommand(),        // <--- Из предыдущих шагов
-            new FrmCommand(),        // <--- НОВАЯ КОМАНДА ЗДЕСЬ
+            new DdlCommand(),
+            new FrmCommand(),
             new EmbedCommand(),
             new MemoryCommand()
     );
@@ -40,6 +42,8 @@ public final class CommandRouter {
             new GrepCommand(),
             new SqlCommand(),
             new SqlBlockExpander(),
+            new WriteCommand(),
+            new DeleteCommand(),
             new RecallCommand(),
             new RememberCommand()
     );
@@ -56,7 +60,7 @@ public final class CommandRouter {
         if (lower.equals("/cancel") || lower.equals("/stop")) {
             RuntimeState.requestFetchCancel();
             CommandExecutor.killCurrent();
-            respondWithText(ex, "🛑 Cancel requested (pending shell + active fetch).\n");
+            respondWithText(ex, "🛑 Cancel requested.\n");
             return true;
         }
 
@@ -97,7 +101,7 @@ public final class CommandRouter {
         for (ContextExpander e : EXPANDERS) {
             if (e.matches(trimmed)) {
                 if (fromLlm && !e.allowedForLlm()) {
-                    throw new IOException("directive not allowed for LLM: " + trimmed + " (check config.json)");
+                    throw new IOException("directive not allowed for LLM: " + trimmed);
                 }
                 if (fromLlm) {
                     SqlCommand.markFromLlm();

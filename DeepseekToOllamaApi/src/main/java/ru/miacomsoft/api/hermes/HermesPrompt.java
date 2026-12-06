@@ -149,9 +149,6 @@ public final class HermesPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
-        // ============================================================
-        //  НОВЫЙ БЛОК: ПРАВИЛА ПРО КОМАНДЫ И ФАЙЛЫ
-        // ============================================================
         sb.append("\nCOMMANDS VS TOOLS — CRITICAL:\n");
         sb.append("  • `ddl:`, `db:`, `frm:`, `model:` are STANDALONE COMMANDS. They are NOT\n");
         sb.append("    native tools and CANNOT be called via JSON tool-calls.\n");
@@ -166,8 +163,19 @@ public final class HermesPrompt {
         sb.append("    use the `read_file` native tool if available.\n");
         sb.append("  • If the content of a file is ALREADY present in the chat history, analyze it\n");
         sb.append("    DIRECTLY. Do NOT try to fetch it again or fetch its DDL.\n");
-        // ============================================================
-        
+
+        if (cfg.allowLlmWrite) {
+            sb.append("\nFILE CREATION & WORKSPACE — IMPORTANT:\n");
+            sb.append("  • You have the ability to CREATE and DELETE files using the text directives\n");
+            sb.append("    `[FETCH] write:<path> \\n <content>` and `[FETCH] delete:<path>`.\n");
+            sb.append("  • If you create a file with a RELATIVE path (e.g., `[FETCH] write:src/Main.java \\n <code>`),\n");
+            sb.append("    it will be created inside the WORKSPACE directory: `").append(cfg.workspaceDir).append("`.\n");
+            sb.append("  • When the user asks you to write a file, ALWAYS use the `[FETCH] write:<path>` syntax\n");
+            sb.append("    (even in tool mode) and output the file content on the NEXT line.\n");
+            sb.append("  • To place a file in a specific directory (e.g., 'web content'), use a NAMED DIRECTORY\n");
+            sb.append("    (e.g., `[FETCH] write:@web/index.html \\n <html>...</html>`).\n");
+        }
+
         sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
         sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
         sb.append("  and that data is NOT already present in the chat history, you CANNOT answer\n");
