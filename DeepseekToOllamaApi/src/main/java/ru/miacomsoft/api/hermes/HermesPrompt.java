@@ -61,6 +61,8 @@ public final class HermesPrompt {
             sb.append("\n").append(workspaceBlock());
         }
 
+        sb.append("\n").append(codeStyleBlock());
+
         return sb.toString();
     }
 
@@ -122,6 +124,52 @@ public final class HermesPrompt {
                 "          System.out.println(\"Hello\");",
                 "      }",
                 "  }");
+    }
+
+    /**
+     * Блок правил оформления кода (SQL, PL/SQL, XML).
+     */
+    private static String codeStyleBlock() {
+        return String.join("\n",
+                "\nCODE STYLE & FORMATTING RULES — CRITICAL:",
+                "  1. ALL incoming numeric parameters MUST be wrapped in to_number():",
+                "     ✓ nAGENT_ID NUMBER(17) := to_number(:pnID);",
+                "     ✗ nAGENT_ID NUMBER(17) := :pnID;",
+                "  2. Variable naming inside `declare`:",
+                "     • NUMBER       → nUPPER_CASE     (e.g., nLPU, nAGENT_ID)",
+                "     • VARCHAR2     → sUPPER_CASE     (e.g., sFIO, sNAME)",
+                "     • DATE         → dUPPER_CASE     (e.g., dBEGIN_DATE)",
+                "     • TIMESTAMP    → tUPPER_CASE     (e.g., tCREATE_TIME)",
+                "     • SYS_REFCURSOR→ srUPPER_CASE    (e.g., srDATA)",
+                "     • Exception: `ID` is never renamed. Use `pnID` instead of `pnAGENT_ID`.",
+                "  3. Use %TYPE for variables referencing table columns:",
+                "     ✓ nLPU D_LPU.ID%TYPE := to_number(:pnLPU);",
+                "     ✗ nLPU NUMBER(17) := to_number(:pnLPU);",
+                "  4. `declare` is written ONCE at the very beginning. Never inside `begin`.",
+                "  5. DML RESTRICTION: NEVER write UPDATE, INSERT, or DELETE directly.",
+                "     Use stored procedures/packages instead:",
+                "     ✓ D_PKG_AGENTS.UPDATE_AGENT(pnID => nAGENT_ID, ...);",
+                "     ✗ UPDATE D_AGENTS SET ... ;",
+                "  6. Exception block formatting:",
+                "     • If handling ONE parameter → `exception when no_data_found then` on ONE line.",
+                "     • If handling MULTIPLE parameters → `exception` and `when` on DIFFERENT lines.",
+                "     • ALWAYS set all variables from `INTO` to `null` in `no_data_found`.",
+                "  7. Indentation rules:",
+                "     • Base indent (4 spaces for CDATA).",
+                "     • `declare`, `begin`, `end;` at 4 spaces.",
+                "     • Body of `begin` at 6 spaces.",
+                "     • Each nested level adds exactly +2 spaces.",
+                "     • SELECT keywords (`select`, `from`, `where`, `order by`) at 6 spaces.",
+                "     • SELECT fields at 8 spaces.",
+                "     • JOIN at 10 spaces. ON at 12 spaces.",
+                "  8. Function/Procedure calls formatting:",
+                "     • First parameter on the SAME line as the function name.",
+                "     • Subsequent parameters on NEW lines, aligned by the first parameter.",
+                "     ✓ nNEW_ID := D_PKG_AGENTS.CREATE_AGENT(pnLPU      => nLPU,",
+                "                                              psSURNAME  => sSURNAME);",
+                "  9. XML Tags (`<cmpActionVar>`, `<cmpDataSetVar>`):",
+                "     • All attributes MUST be vertically aligned.",
+                "     • Order: name, src, srctype, put, len.");
     }
 
     private static String dbBlock(String conn, String dialect) {

@@ -2,6 +2,9 @@ package ru.miacomsoft.api.commands;
 
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.utils.AppConfig;
+import ru.miacomsoft.api.utils.CodeFormatter;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +20,8 @@ import java.util.Locale;
  *
  * Путь разрешается через DirectoryRegistry (поддерживает @name/ и workspaceDir).
  * Если родительские каталоги не существуют, они создаются.
+ *
+ * Перед сохранением контент проходит через CodeFormatter (форматирование XML/PL/SQL).
  */
 public class WriteCommand implements ContextExpander {
 
@@ -63,6 +68,12 @@ public class WriteCommand implements ContextExpander {
             throw new IOException("empty path in write: command");
         }
 
+        // --- ПРИМЕНЕНИЕ ФОРМАТТЕРА ---
+        // Если контент содержит XML или PL/SQL, форматируем его
+        String originalLen = String.valueOf(content.length());
+        content = CodeFormatter.format(content);
+        Log.info(LogSubsystem.CMD, "WriteCommand: formatted content, length " + originalLen + " -> " + content.length());
+
         Path target;
         try {
             target = DirectoryRegistry.resolvePath(pathStr);
@@ -90,6 +101,7 @@ public class WriteCommand implements ContextExpander {
     @Override
     public String getDescription() {
         return "Создать или перезаписать файл. Путь разрешается через workspaceDir или @named_dir. "
-                + "Родительские каталоги создаются автоматически.";
+                + "Родительские каталоги создаются автоматически. "
+                + "Контент автоматически форматируется по стандартам BARS CODESTYLE.";
     }
 }
