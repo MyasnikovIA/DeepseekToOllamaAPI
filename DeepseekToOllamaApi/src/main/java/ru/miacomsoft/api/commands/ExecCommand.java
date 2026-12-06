@@ -1,7 +1,7 @@
 package ru.miacomsoft.api.commands;
 
 import ru.miacomsoft.api.utils.AppConfig;
-import ru.miacomsoft.api.RuntimeState;
+import ru.miacomsoft.api.core.RuntimeState;
 
 import java.io.IOException;
 import java.util.Locale;

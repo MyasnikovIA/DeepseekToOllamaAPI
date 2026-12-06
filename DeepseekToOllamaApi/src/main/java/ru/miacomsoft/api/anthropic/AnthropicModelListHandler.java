@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import ru.miacomsoft.api.utils.Http;
-import ru.miacomsoft.api.OllamaClient;
+import ru.miacomsoft.api.core.OllamaClient;
 
 import java.io.IOException;
 import java.util.List;

@@ -3,8 +3,8 @@ package ru.miacomsoft.api.commands;
 import com.sun.net.httpserver.HttpExchange;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Http;
-import ru.miacomsoft.api.OllamaClient;
-import ru.miacomsoft.api.RuntimeState;
+import ru.miacomsoft.api.core.OllamaClient;
+import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;

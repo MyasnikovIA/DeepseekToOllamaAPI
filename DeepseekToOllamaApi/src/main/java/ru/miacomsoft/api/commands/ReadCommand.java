@@ -1,6 +1,6 @@
 package ru.miacomsoft.api.commands;
 
-import ru.miacomsoft.api.RuntimeState;
+import ru.miacomsoft.api.core.RuntimeState;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

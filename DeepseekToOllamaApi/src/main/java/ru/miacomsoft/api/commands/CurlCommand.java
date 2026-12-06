@@ -2,7 +2,7 @@ package ru.miacomsoft.api.commands;
 
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
-import ru.miacomsoft.api.RuntimeState;
+import ru.miacomsoft.api.core.RuntimeState;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;

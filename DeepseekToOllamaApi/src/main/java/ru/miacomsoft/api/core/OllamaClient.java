@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.core;
 
 import org.json.JSONArray;
 import org.json.JSONObject;

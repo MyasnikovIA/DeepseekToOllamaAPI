@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import ru.miacomsoft.api.anthropic.AnthropicRouter;
+import ru.miacomsoft.api.core.OllamaClient;
+import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.hermes.HermesRouter;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;

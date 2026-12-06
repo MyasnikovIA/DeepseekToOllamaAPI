@@ -2,7 +2,7 @@ package ru.miacomsoft.api.utils;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONObject;
-import ru.miacomsoft.api.Auth;
+import ru.miacomsoft.api.core.Auth;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;

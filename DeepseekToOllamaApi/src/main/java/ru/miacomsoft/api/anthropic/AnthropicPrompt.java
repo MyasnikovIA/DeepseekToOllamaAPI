@@ -1,7 +1,7 @@
 package ru.miacomsoft.api.anthropic;
 
 import ru.miacomsoft.api.utils.AppConfig;
-import ru.miacomsoft.api.RuntimeState;
+import ru.miacomsoft.api.core.RuntimeState;
 
 /**
  * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые

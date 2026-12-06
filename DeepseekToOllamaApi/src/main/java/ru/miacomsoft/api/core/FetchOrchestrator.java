@@ -1,11 +1,11 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.core;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 import ru.miacomsoft.api.anthropic.LlmDirectiveExtractor;
 import ru.miacomsoft.api.anthropic.LlmFetchDirective;
-import ru.miacomsoft.api.commands.CommandRouter;
 import ru.miacomsoft.api.utils.AppConfig;
+import ru.miacomsoft.api.commands.CommandRouter;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
 import ru.miacomsoft.api.utils.SseWriter;
@@ -43,7 +43,7 @@ public final class FetchOrchestrator {
     ) {
         return run(initialMessages, tools, ollamaModel, displayModel, think, sse, isClosed, false, extractor);
     }
-    
+
     public static Result run(
             JSONArray initialMessages,
             JSONArray tools,
