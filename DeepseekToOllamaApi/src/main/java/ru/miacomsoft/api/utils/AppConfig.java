@@ -1,9 +1,7 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import ru.miacomsoft.api.utils.Log;
-import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

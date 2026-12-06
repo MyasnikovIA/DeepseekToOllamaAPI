@@ -1,7 +1,7 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
-import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.FileRegistry;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;

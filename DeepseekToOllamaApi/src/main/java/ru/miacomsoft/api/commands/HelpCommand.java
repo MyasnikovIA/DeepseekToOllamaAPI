@@ -1,14 +1,13 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
-import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.RuntimeState;
 import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.List;
 
 public class HelpCommand implements Command {
 

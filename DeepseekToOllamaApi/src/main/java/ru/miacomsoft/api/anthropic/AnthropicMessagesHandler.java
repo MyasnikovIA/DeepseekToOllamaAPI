@@ -3,7 +3,7 @@ package ru.miacomsoft.api.anthropic;
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.FetchOrchestrator;
 import ru.miacomsoft.api.FileRegistry;
 import ru.miacomsoft.api.utils.Log;

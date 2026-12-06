@@ -1,6 +1,6 @@
 package ru.miacomsoft.api.anthropic;
 
-import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.RuntimeState;
 
 /**
