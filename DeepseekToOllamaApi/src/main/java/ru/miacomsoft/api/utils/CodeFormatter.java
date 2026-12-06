@@ -8,22 +8,14 @@ import java.util.regex.Pattern;
 /**
  * Консервативная постобработка кода LLM.
  *
- * Делает только:
- *   0. Переиндексация XML-структуры (reindentXml) — внешние теги ставятся
- *      на корректные уровни вложенности, содержимое CDATA сохраняется как есть.
- *   1. Автоматически добавляет <![CDATA[ ... ]]> в:
- *      - <cmpAction>, <cmpDataSet>, <cmpScript>                  (D3-формат)
- *      - <component cmptype="Action|DataSet|Script">              (M2-формат)
- *      При этом дочерние Var-теги (любой формы) НЕ заворачиваются в CDATA.
- *   2. Выравнивает атрибуты в <cmpActionVar>/<cmpDataSetVar> и
- *      в <component cmptype="ActionVar|DataSetVar"> по вертикали:
- *        name → src → srctype → [put] → [len] → [get]
- *   3. Разбивает однострочные вызовы функций с => на многострочные.
- *
- * НЕ трогает:
- *   - структуру XML-тегов внутри CDATA,
- *   - JS/SQL внутри существующих CDATA (относительный отступ сохраняется),
- *   - длину строк.
+ * Порядок применения:
+ *   0. reindentXml       — переиндексация XML-структуры вне CDATA.
+ *   1. addMissingCdata   — оборачивает код в <![CDATA[ … ]]>; дочерние Var-теги
+ *                          остаются снаружи.
+ *   2. formatJsInCdata   — применяет JS-правила к содержимому
+ *                          <component cmptype="Script"> и <cmpScript>.
+ *   3. formatXmlTags     — выравнивает атрибуты Var-тегов по колонкам.
+ *   4. fixPlSqlCalls     — разбивает многострочные вызовы PL/SQL по `=>`.
  */
 public final class CodeFormatter {
 
@@ -31,12 +23,10 @@ public final class CodeFormatter {
             "^(\\s*)([A-Z][A-Z0-9_]*\\.[A-Z][A-Z0-9_]*)\\(([^\\n)]*=>[^\\n)]*)\\);?\\s*$"
     );
 
-    /** <cmpActionVar ...> ИЛИ <component ... cmptype="ActionVar" ...> */
     private static final Pattern ACTION_VAR_START = Pattern.compile(
             "<(?:cmpActionVar\\b|component\\b[^>]*\\bcmptype\\s*=\\s*['\"]ActionVar['\"])",
             Pattern.CASE_INSENSITIVE);
 
-    /** <cmpDataSetVar ...> ИЛИ <component ... cmptype="DataSetVar" ...> */
     private static final Pattern DATASET_VAR_START = Pattern.compile(
             "<(?:cmpDataSetVar\\b|component\\b[^>]*\\bcmptype\\s*=\\s*['\"]DataSetVar['\"])",
             Pattern.CASE_INSENSITIVE);
@@ -45,6 +35,24 @@ public final class CodeFormatter {
             "<component\\b[^>]*\\bcmptype\\s*=\\s*['\"](?:ActionVar|DataSetVar)['\"]",
             Pattern.CASE_INSENSITIVE);
 
+    /** <component cmptype="Script"> … <![CDATA[ … ]]> … </component> */
+    private static final Pattern SCRIPT_COMPONENT_PATTERN = Pattern.compile(
+            "(<component\\b[^>]*\\bcmptype\\s*=\\s*['\"]Script['\"][^>]*>)"
+                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>\\s*</component>)",
+            Pattern.CASE_INSENSITIVE);
+
+    /** <cmpScript> … <![CDATA[ … ]]> … </cmpScript> */
+    private static final Pattern CMP_SCRIPT_PATTERN = Pattern.compile(
+            "(<cmpScript\\b[^>]*>)"
+                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>\\s*</cmpScript>)",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern IF_NO_BRACE_PATTERN = Pattern.compile(
+            "(?m)^([ \\t]*)if\\s*\\((.+)\\)[ \\t]*(?!\\{)([^{;\\n]+);[ \\t]*$");
+
+    private static final Pattern FORM_FUNC_ASSIGN = Pattern.compile(
+            "\\bForm\\.\\w+\\s*=\\s*function\\s*\\([^)]*\\)\\s*\\{");
+
     private CodeFormatter() {}
 
     public static String format(String text) {
@@ -52,6 +60,7 @@ public final class CodeFormatter {
         String result = text;
         result = reindentXml(result);
         result = addMissingCdata(result);
+        result = formatJsInCdata(result);
         result = formatXmlTags(result);
         result = fixPlSqlCalls(result);
         return result;
@@ -75,8 +84,6 @@ public final class CodeFormatter {
                 if (!last) out.append("\n");
                 continue;
             }
-
-            // внутри CDATA — сохраняем как есть, кроме закрывающего ]]>
             if (inCdata) {
                 if (trimmed.startsWith("]]>")) {
                     inCdata = false;
@@ -88,15 +95,12 @@ public final class CodeFormatter {
                 if (!last) out.append("\n");
                 continue;
             }
-
-            // начало CDATA — отступ как у родителя, содержимое идёт как есть
             if (trimmed.startsWith("<![CDATA[")) {
                 out.append(" ".repeat(depth * 4)).append(trimmed);
                 if (!last) out.append("\n");
                 if (trimmed.indexOf("]]>", 9) < 0) inCdata = true;
                 continue;
             }
-
             if (trimmed.startsWith("<")) {
                 boolean closing     = trimmed.startsWith("</");
                 boolean selfClosing = trimmed.endsWith("/>")
@@ -107,11 +111,8 @@ public final class CodeFormatter {
                 if (closing) depth = Math.max(0, depth - 1);
                 out.append(" ".repeat(depth * 4)).append(trimmed);
                 if (!last) out.append("\n");
-                if (!closing && !selfClosing && hasUnclosedOpenTag(trimmed)) {
-                    depth++;
-                }
+                if (!closing && !selfClosing && hasUnclosedOpenTag(trimmed)) depth++;
             } else {
-                // не-тег, не-CDATA (JS/PL-SQL без CDATA) — сохраняем как есть
                 out.append(line);
                 if (!last) out.append("\n");
             }
@@ -190,9 +191,6 @@ public final class CodeFormatter {
             int openIndent = 0;
             while (pos < text.length() && text.charAt(pos) == ' ') { openIndent++; pos++; }
 
-            // Ищем первый дочерний Var-тег (любой формы) и «откатываем»
-            // varIdx до ближайшего \n — чтобы ведущий отступ первой Var-строки
-            // попал в varsPart, и все Var-строки имели одинаковый lead.
             int varIdx = -1;
             if (varTagPattern != null) {
                 Matcher vm = varTagPattern.matcher(content);
@@ -205,20 +203,17 @@ public final class CodeFormatter {
             String codePart = varIdx >= 0 ? content.substring(0, varIdx) : content;
             String varsPart = varIdx >= 0 ? content.substring(varIdx) : "";
 
-            // Есть ли в codePart хоть что-то непустое?
             boolean hasCode = false;
             for (String s : codePart.split("\\r?\\n", -1)) {
                 if (!s.trim().isEmpty()) { hasCode = true; break; }
             }
             if (!hasCode) {
-                // только Var-дети (или пусто) — CDATA не нужна
                 m.appendReplacement(sb, Matcher.quoteReplacement(open + content + close));
                 continue;
             }
 
             int cdataIndent = openIndent + 4;
 
-            // ---- codePart (без strip!) ----
             String[] codeLines = codePart.split("\\r?\\n", -1);
             int minIndent = Integer.MAX_VALUE;
             for (String s : codeLines) {
@@ -244,11 +239,8 @@ public final class CodeFormatter {
                     newContent.append(" ".repeat(newLead)).append(stripped).append("\n");
                 }
             }
-
-            // Закрывающий ]]> — на уровне открывающего тега
             newContent.append(" ".repeat(openIndent)).append("]]>");
 
-            // ---- varsPart (без strip!) ----
             if (!varsPart.isEmpty()) {
                 String[] varLines = varsPart.split("\\r?\\n", -1);
                 int varMinIndent = Integer.MAX_VALUE;
@@ -280,7 +272,192 @@ public final class CodeFormatter {
     }
 
     // ============================================================
-    //  2. ВЫРАВНИВАНИЕ АТРИБУТОВ В VAR-ТЕГАХ (обе формы)
+    //  2. JS FORMATTING ВНУТРИ SCRIPT-CDATA
+    // ============================================================
+    private static String formatJsInCdata(String text) {
+        text = formatJsInBlocks(text, SCRIPT_COMPONENT_PATTERN);
+        text = formatJsInBlocks(text, CMP_SCRIPT_PATTERN);
+        return text;
+    }
+
+    private static String formatJsInBlocks(String text, Pattern p) {
+        Matcher m = p.matcher(text);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String formatted = formatJs(m.group(3));
+            m.appendReplacement(sb, Matcher.quoteReplacement(
+                    m.group(1) + m.group(2) + formatted + m.group(4)));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String formatJs(String code) {
+        if (code == null || code.isEmpty()) return code;
+
+        // 1. function(...)\n{  →  function(...) {
+        code = code.replaceAll(
+                "(?m)(function\\s*\\([^)]*\\))\\s*\\n[ \\t]*\\{", "$1 {");
+
+        // 2. if( while( for( switch(  →  if ( ...
+        code = code.replaceAll("\\b(if|while|for|switch)\\(", "$1 (");
+
+        // 3. Пробел после запятой (вне строк)
+        code = addCommaSpaces(code);
+
+        // 4. Строгое сравнение: == → ===, != → !==
+        code = code.replaceAll("(?<![=!<>])\\s*==\\s*(?!=)", " === ");
+        code = code.replaceAll("(?<![=!<>])\\s*!=\\s*(?!=)", " !== ");
+
+        // 5. + (унарный) для числового сравнения функций
+        code = code.replaceAll(
+                "(?<![+\\w])((?:getVar|parseInt|parseFloat)\\s*\\([^)]*\\))"
+                        + "\\s*===\\s*(\\d+(?:\\.\\d+)?)\\b",
+                "+$1 === $2");
+
+        // 6. Обернуть однострочный if без { } в блок
+        code = wrapSingleStatementIf(code);
+
+        // 7. ; после закрывающей } тела Form.X = function () { … }
+        code = addSemicolonAfterFunctions(code);
+
+        return code;
+    }
+
+    private static String addCommaSpaces(String code) {
+        StringBuilder out = new StringBuilder(code.length() + 16);
+        boolean inStr = false;
+        char strChar = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (inStr) {
+                out.append(c);
+                if (c == strChar && (i == 0 || code.charAt(i - 1) != '\\')) inStr = false;
+            } else if (c == '\'' || c == '"') {
+                inStr = true;
+                strChar = c;
+                out.append(c);
+            } else if (c == ',') {
+                out.append(c);
+                if (i + 1 < code.length()) {
+                    char n = code.charAt(i + 1);
+                    if (!Character.isWhitespace(n) && n != ')' && n != ']' && n != '}') {
+                        out.append(' ');
+                    }
+                }
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String wrapSingleStatementIf(String code) {
+        String[] lines = code.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            sb.append(tryWrapIf(lines[i]));
+            if (i < lines.length - 1) sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static String tryWrapIf(String line) {
+        String trimmed = line.stripLeading();
+        String indent  = line.substring(0, line.length() - trimmed.length());
+
+        if (!trimmed.startsWith("if ") && !trimmed.startsWith("if(")) return line;
+
+        int ifIdx = trimmed.indexOf("if");
+        int parenStart = trimmed.indexOf('(', ifIdx);
+        if (parenStart < 0) return line;
+
+        int depth = 0;
+        int parenEnd = -1;
+        boolean inStr = false;
+        char strChar = 0;
+        for (int i = parenStart; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (inStr) {
+                if (c == strChar && (i == 0 || trimmed.charAt(i - 1) != '\\')) inStr = false;
+                continue;
+            }
+            if (c == '\'' || c == '"') { inStr = true; strChar = c; continue; }
+            if (c == '(') depth++;
+            else if (c == ')') {
+                depth--;
+                if (depth == 0) { parenEnd = i; break; }
+            }
+        }
+        if (parenEnd < 0) return line;
+
+        String cond  = trimmed.substring(parenStart + 1, parenEnd);
+        String after = trimmed.substring(parenEnd + 1).trim();
+        if (after.isEmpty() || after.startsWith("{")) return line;
+        if (!after.endsWith(";")) return line;
+
+        String stmt = after.substring(0, after.length() - 1).trim();
+        if (stmt.isEmpty()) return line;
+
+        String innerIndent = indent + "    ";
+        return indent + "if (" + cond + ") {\n"
+                + innerIndent + stmt + ";\n"
+                + indent + "}";
+    }
+
+    private static String addSemicolonAfterFunctions(String code) {
+        String[] lines = code.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        boolean inFn = false;
+        int fnStartDepth = 0;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line    = lines[i];
+            String trimmed = line.trim();
+
+            if (!inFn && FORM_FUNC_ASSIGN.matcher(trimmed).find()) {
+                inFn = true;
+                fnStartDepth = depth;
+            }
+
+            int[] d = new int[] { depth };
+            countBraces(trimmed, d);
+            depth = d[0];
+
+            if (inFn && depth == fnStartDepth
+                    && trimmed.startsWith("}")
+                    && !trimmed.startsWith("};")) {
+                int bracePos = line.lastIndexOf('}');
+                if (bracePos >= 0) {
+                    line = line.substring(0, bracePos + 1) + ";" + line.substring(bracePos + 1);
+                }
+                inFn = false;
+            }
+
+            sb.append(line);
+            if (i < lines.length - 1) sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static void countBraces(String line, int[] depth) {
+        boolean inStr = false;
+        char strChar = 0;
+        for (int j = 0; j < line.length(); j++) {
+            char c = line.charAt(j);
+            if (inStr) {
+                if (c == strChar && (j == 0 || line.charAt(j - 1) != '\\')) inStr = false;
+                continue;
+            }
+            if (c == '\'' || c == '"') { inStr = true; strChar = c; continue; }
+            if (c == '{') depth[0]++;
+            else if (c == '}') depth[0]--;
+        }
+    }
+
+    // ============================================================
+    //  3. ВЫРАВНИВАНИЕ АТРИБУТОВ В VAR-ТЕГАХ
     // ============================================================
     private static String formatXmlTags(String text) {
         String[] lines = text.split("\r?\n", -1);
@@ -329,8 +506,7 @@ public final class CodeFormatter {
             String prefix;
             if (cmpForm) {
                 prefix = trimmed.startsWith("<cmpActionVar")
-                        ? "<cmpActionVar "
-                        : "<cmpDataSetVar ";
+                        ? "<cmpActionVar " : "<cmpDataSetVar ";
             } else {
                 String cmptype = extractAttr(trimmed, "cmptype");
                 prefix = "<component cmptype=\"" + cmptype + "\" ";
@@ -338,7 +514,6 @@ public final class CodeFormatter {
 
             StringBuilder sb = new StringBuilder(indent).append(prefix);
 
-            // --- name, src, srctype: колонковое выравнивание ---
             String nameAttr = "name=\"" + extractAttr(trimmed, "name") + "\"";
             sb.append(nameAttr).append(pad(maxName, nameAttr.length()));
 
@@ -348,7 +523,6 @@ public final class CodeFormatter {
             String srctypeAttr = "srctype=\"" + extractAttr(trimmed, "srctype") + "\"";
             sb.append(srctypeAttr);
 
-            // --- хвостовые атрибуты: put → len → get, 1 пробел между ---
             boolean hasPut = hasAttr(trimmed, "put");
             boolean hasLen = hasAttr(trimmed, "len");
             boolean hasGet = hasAttr(trimmed, "get");
@@ -377,15 +551,13 @@ public final class CodeFormatter {
     }
 
     private static int attrLen(String line, String attrName) {
-        String v = extractAttr(line, attrName);
-        return (attrName + "=\"" + v + "\"").length();
+        return (attrName + "=\"" + extractAttr(line, attrName) + "\"").length();
     }
 
     private static boolean hasAttr(String line, String attrName) {
         return Pattern.compile("\\b" + attrName + "\\s*=").matcher(line).find();
     }
 
-    /** Как в test2.frm: max - len + 1 пробелов между атрибутами. */
     private static String pad(int max, int actual) {
         return " ".repeat(Math.max(1, max - actual + 1));
     }
@@ -396,7 +568,7 @@ public final class CodeFormatter {
     }
 
     // ============================================================
-    //  3. РАЗБИЕНИЕ ВЫЗОВОВ ФУНКЦИЙ С ИМЕНОВАННЫМИ ПАРАМЕТРАМИ
+    //  4. PL/SQL: РАЗБИЕНИЕ ВЫЗОВОВ С => НА МНОГОСТРОЧНЫЕ
     // ============================================================
     private static String fixPlSqlCalls(String text) {
         String[] lines = text.split("\r?\n", -1);
@@ -404,20 +576,14 @@ public final class CodeFormatter {
 
         for (String line : lines) {
             Matcher m = FUNC_CALL_PATTERN.matcher(line);
-            if (!m.matches()) {
-                result.add(line);
-                continue;
-            }
+            if (!m.matches()) { result.add(line); continue; }
 
             String indent   = m.group(1);
             String funcName = m.group(2);
             String params   = m.group(3);
 
             List<String> parts = splitParams(params);
-            if (parts.size() < 2) {
-                result.add(line);
-                continue;
-            }
+            if (parts.size() < 2) { result.add(line); continue; }
 
             String[] keys = new String[parts.size()];
             String[] vals = new String[parts.size()];
@@ -464,16 +630,13 @@ public final class CodeFormatter {
                 continue;
             }
             if (c == '\'' || c == '"') {
-                inStr = true;
-                strChar = c;
-                cur.append(c);
+                inStr = true; strChar = c; cur.append(c);
             } else if (c == '(') {
                 depth++; cur.append(c);
             } else if (c == ')') {
                 depth--; cur.append(c);
             } else if (c == ',' && depth == 0) {
-                out.add(cur.toString());
-                cur.setLength(0);
+                out.add(cur.toString()); cur.setLength(0);
             } else {
                 cur.append(c);
             }
