@@ -1,5 +1,6 @@
 package ru.miacomsoft.api.core;
 
+import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
@@ -15,9 +16,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * каталог последнего прочитанного файла (read:@) и токен отмены
  * выполняющегося fetch-оркестратора (см. FetchOrchestrator).
  *
- * Часть 13.3: в setActiveModel добавлена очистка суффикса размера "(16.2 GB)",
- * чтобы в Ollama всегда уходило чистое имя модели, даже если пользователь
- * скопировал его из UI.
+ * Дополнительно: getEmbeddingModel()/setEmbeddingModel() — фасад над
+ * MemoryService, чтобы команды (embed:, sys:, help:) могли читать/менять
+ * модель embeddings без прямого импорта memory-пакета.
  */
 public final class RuntimeState {
 
@@ -32,15 +33,13 @@ public final class RuntimeState {
     /** Каталог последнего успешно прочитанного файла — база для read:@. */
     private static volatile String lastReadDirectory = null;
 
-    /**
-     * Токен отмены fetch-оркестратора.
-     */
+    /** Токен отмены fetch-оркестратора. */
     private static volatile long fetchCancelToken = 0L;
 
     private RuntimeState() {}
 
     // ============================================================
-    //  Активная модель
+    //  Активная модель (chat)
     // ============================================================
 
     public static String getActiveModel() {
@@ -67,6 +66,20 @@ public final class RuntimeState {
             Log.info(LogSubsystem.RUNTIME, "Active model: " + activeModel
                     + " (Embedding Mode: " + embeddingMode + ")");
         }
+    }
+
+    // ============================================================
+    //  Модель embeddings (для RAG / MemoryService)
+    // ============================================================
+
+    /** Возвращает текущую модель embeddings (делегирует в MemoryService). */
+    public static String getEmbeddingModel() {
+        return MemoryService.getEmbeddingModel();
+    }
+
+    /** Переключает модель embeddings (делегирует в MemoryService). */
+    public static void setEmbeddingModel(String model) {
+        MemoryService.setEmbeddingModel(model);
     }
 
     // ============================================================

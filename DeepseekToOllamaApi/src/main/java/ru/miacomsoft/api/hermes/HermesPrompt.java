@@ -2,6 +2,7 @@ package ru.miacomsoft.api.hermes;
 
 import ru.miacomsoft.api.db.DbConnectionInfo;
 import ru.miacomsoft.api.db.DbRegistry;
+import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.AppConfig;
 
 import java.util.List;
@@ -18,12 +19,10 @@ import java.util.List;
  *   - эмитить tool-call в НАЧАЛЕ ответа;
  *   - использовать команды текущей ОС.
  *
- * Дополнительно, если включён allow_llm_db и есть зарегистрированные
- * подключения, добавляется блок DATABASES, описывающий инструмент
- * "query_database" (см. OpenAIChatHandler → autoAddDbTool).
- *
- * Весь текст этого блока живёт в hermes-пакете — Anthropic-протокол его
- * не использует.
+ * Динамические блоки (включаются только если в системе есть что показать):
+ *   - DATABASES      (allow_llm_db=true, DbRegistry не пуст) — tool "query_database"
+ *   - LONG-TERM MEMORY (allow_llm_memory=true, MemoryService активен) — tools
+ *                     "recall_memory" и (опционально) "remember_memory"
  */
 public final class HermesPrompt {
 
@@ -33,7 +32,8 @@ public final class HermesPrompt {
 
     /**
      * Возвращает блок TOOL MODE с подстановкой текущей ОС и примерами
-     * под Windows / Unix, а также (если включён) блоком DATABASES.
+     * под Windows / Unix, а также (если включены) блоками DATABASES и
+     * LONG-TERM MEMORY.
      */
     public static String toolModeHint() {
         String os = System.getProperty("os.name", "").toLowerCase();
@@ -67,9 +67,11 @@ public final class HermesPrompt {
                 ex2));
 
         String db = dbBlock();
-        if (!db.isEmpty()) {
-            sb.append("\n").append(db);
-        }
+        if (!db.isEmpty()) sb.append("\n").append(db);
+
+        String mem = memoryBlock();
+        if (!mem.isEmpty()) sb.append("\n").append(mem);
+
         return sb.toString();
     }
 
@@ -121,6 +123,42 @@ public final class HermesPrompt {
         }
         sb.append("The result is returned to you as an `=== SQL START/END ===` block.")
                 .append(" Prefer emitting the tool call at the VERY BEGINNING of your response.");
+        return sb.toString();
+    }
+
+    /**
+     * Блок LONG-TERM MEMORY для tool-mode:
+     *   - "recall_memory" — читает записи по key или через semantic search;
+     *   - "remember_memory" — пишет новую пару key→value (только если allow_llm_memory_write=true).
+     *
+     * Соответствующие инструменты объявляются в tools[] автоматически
+     * (см. OpenAIChatHandler.maybeInjectMemoryTools / AnthropicMessagesHandler.maybeInjectMemoryTools).
+     */
+    private static String memoryBlock() {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmMemory) return "";
+        if (!MemoryService.enabled()) return "";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("LONG-TERM MEMORY (key→value + semantic search):\n");
+        sb.append("You have a `recall_memory` tool. Use it when the user's question may be answered ");
+        sb.append("from stored knowledge (notes, connection parameters, configuration snippets, command templates).\n");
+        sb.append("Arguments for `recall_memory`:\n");
+        sb.append("  { \"mode\": \"key\",    \"query\": \"<key-name>\" }  — exact key lookup\n");
+        sb.append("  { \"mode\": \"search\", \"query\": \"<free text>\" } — semantic top-K search\n");
+        sb.append("Examples:\n");
+        sb.append("  { \"mode\": \"key\",    \"query\": \"prod-db\" }\n");
+        sb.append("  { \"mode\": \"search\", \"query\": \"connection parameters for staging\" }\n");
+        if (cfg.allowLlmMemoryWrite) {
+            sb.append("You also have a `remember_memory` tool:\n");
+            sb.append("  { \"key\": \"<name>\", \"value\": \"<text>\", \"category\": \"<optional>\" }\n");
+            sb.append("Use it to persist durable facts the user asked you to remember. ");
+            sb.append("For connection parameters prefer category=\"db_connection\", for reusable commands category=\"command\".\n");
+        } else {
+            sb.append("Write to memory is DISABLED for you (`allow_llm_memory_write=false`). ")
+                    .append("Only the user can add entries via `memory: remember ...`.\n");
+        }
+        sb.append("Tool result is returned as an `=== MEMORY START/END ===` block with source, timestamps and entries.");
         return sb.toString();
     }
 }

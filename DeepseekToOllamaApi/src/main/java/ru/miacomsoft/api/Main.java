@@ -8,6 +8,7 @@ import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesRouter;
+import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
@@ -29,6 +30,9 @@ public class Main {
         // Загружаем именованные подключения к БД (Oracle/PostgreSQL/SQLite/…)
         DbRegistry.loadFromJson(cfg.dbConnections);
 
+        // Инициализируем долговременную память (SQLite + embeddings)
+        MemoryService.init();
+
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
         Log.info(LogSubsystem.SERVER, "config: " + cfg);
         Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
@@ -39,6 +43,10 @@ public class Main {
         Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
                 ? "<none>"
                 : DbRegistry.size() + " -> " + DbRegistry.list().stream().map(c -> c.name).toList()));
+        Log.info(LogSubsystem.SERVER, "memory: " + (MemoryService.enabled()
+                ? "enabled (entries=" + MemoryService.count()
+                + ", embedding_model=" + MemoryService.getEmbeddingModel() + ")"
+                : "disabled (" + MemoryService.initError() + ")"));
         System.out.println();
 
         List<String> installed = listInstalledModels(cfg.ollamaUrl);

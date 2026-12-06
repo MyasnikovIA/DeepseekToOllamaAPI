@@ -2,6 +2,7 @@ package ru.miacomsoft.api.anthropic;
 
 import ru.miacomsoft.api.db.DbConnectionInfo;
 import ru.miacomsoft.api.db.DbRegistry;
+import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.core.RuntimeState;
 
@@ -9,16 +10,15 @@ import java.util.List;
 
 /**
  * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые
- * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep:/sql: для запроса
- * дополнительного контекста перед ответом.
+ * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep:/sql:/recall:
+ * для запроса дополнительного контекста перед ответом.
  *
  * Используется, когда клиент НЕ передаёт tools[] (то есть не просит
  * нативные JSON tool-calls — см. HermesPrompt в пакете hermes).
  *
- * Весь видимый текст протокола (HEADER, VISIBLE_BASE, EXEC_BLOCK,
- * WHEN_TO_USE, PATHS, EXAMPLES) и osBlock() живут здесь, в anthropic-пакете.
- * dbBlock() добавляется динамически, если включён allow_llm_db и есть
- * зарегистрированные подключения.
+ * Блоки DATABASES и LONG-TERM MEMORY добавляются динамически, если
+ * включены соответствующие разрешения (allow_llm_db / allow_llm_memory)
+ * и в системе есть, что показать (DbRegistry не пуст / MemoryService активен).
  */
 public final class AnthropicPrompt {
 
@@ -39,7 +39,9 @@ public final class AnthropicPrompt {
             "     [FETCH] read:<path>            — load a single text file",
             "     [FETCH] readdir:<path>         — load all text files in a directory",
             "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)",
-            "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection");
+            "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection",
+            "     [FETCH] recall:key:<name>      — read an entry from long-term memory",
+            "     [FETCH] recall:search:<query>  — semantic search in long-term memory");
 
     private static final String VISIBLE_BASE = String.join("\n",
             "",
@@ -67,6 +69,8 @@ public final class AnthropicPrompt {
             "     • show: — when you want to PRESENT a file's contents to the user.",
             "     • grep: — when you need to FIND where some symbol lives.",
             "     • sql:  — when you need data from a relational database (see DATABASES below).",
+            "     • recall:key:<name> / recall:search:<query> — when the user asks about",
+            "       something that may be stored in the long-term memory (see MEMORY below).",
             "     • exec: (if available) — when you need to inspect runtime state.",
             "     • If you just need to list files, use `exec:dir <path>` (Windows) or `exec:ls -la <path>` (Unix).");
 
@@ -85,6 +89,8 @@ public final class AnthropicPrompt {
             "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
             "  [FETCH] show:@../config/settings.xml",
             "  [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42",
+            "  [FETCH] recall:key:prod-db",
+            "  [FETCH] recall:search:connection parameters for staging",
             "",
             "If you do not need additional context, answer normally and do NOT emit any",
             "[FETCH] directives.",
@@ -119,9 +125,10 @@ public final class AnthropicPrompt {
         protocol.append("\n").append(PATHS);
 
         String db = dbBlock();
-        if (!db.isEmpty()) {
-            protocol.append("\n").append(db);
-        }
+        if (!db.isEmpty()) protocol.append("\n").append(db);
+
+        String mem = memoryBlock();
+        if (!mem.isEmpty()) protocol.append("\n").append(mem);
 
         protocol.append("\n").append(EXAMPLES);
 
@@ -158,6 +165,45 @@ public final class AnthropicPrompt {
             sb.append("Write queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
         }
         sb.append("Result is injected as an `=== SQL START/END ===` block with columns and rows.");
+        return sb.toString();
+    }
+
+    /**
+     * Блок LONG-TERM MEMORY — описывает директивы recall:
+     *   - exact: recall:key:<name>
+     *   - semantic: recall:search:<query>
+     *   - выгрузка результата в файл: recall:file:key:<name>, recall:file:search:<query>
+     *
+     * Пустая строка, если allow_llm_memory=false или MemoryService выключен.
+     */
+    private static String memoryBlock() {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmMemory) return "";
+        if (!MemoryService.enabled()) return "";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("\nLONG-TERM MEMORY (key→value + semantic search):\n");
+        sb.append("The user and you can store key→value entries in a persistent memory. ");
+        sb.append("You may retrieve entries when they might contain the answer:\n");
+        sb.append("  [FETCH] recall:key:<name>        — exact key lookup\n");
+        sb.append("  [FETCH] recall:search:<query>    — semantic (embedding) search, top-K\n");
+        sb.append("  [FETCH] recall:<query>           — same as recall:search:<query>\n");
+        sb.append("  [FETCH] recall:file:key:<name>   — dump into a file (marked as long-term-memory)\n");
+        sb.append("  [FETCH] recall:file:search:<query>\n");
+        sb.append("Entries may hold plain text, notes, or executable instructions such as DB connection parameters, ");
+        sb.append("configuration snippets, command templates.\n");
+        if (cfg.allowLlmMemoryWrite) {
+            sb.append("You may also STORE new entries with a directive on its own line:\n");
+            sb.append("  [FETCH] remember:<key> = <value>\n");
+            sb.append("  [FETCH] remember:<key> <category> = <value>\n");
+            sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\".\n");
+            sb.append("Writes are permitted by config (`allow_llm_memory_write=true`).\n");
+        } else {
+            sb.append("Write to memory is DISABLED for you (`allow_llm_memory_write=false`); ")
+                    .append("only the user can add entries via `memory: remember ...`.\n");
+        }
+        sb.append("Recall result is injected as an `=== MEMORY START/END ===` block with source, timestamps and entries. ");
+        sb.append("Remember result is injected as `=== MEMORY-WRITE START/END ===`.");
         return sb.toString();
     }
 

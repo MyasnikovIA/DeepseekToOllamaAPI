@@ -36,6 +36,19 @@ public final class AppConfig {
     /** LLM может выполнять write-запросы (INSERT/UPDATE/DELETE/DDL). По умолчанию — только read. */
     public static final boolean DEFAULT_ALLOW_LLM_DB_WRITE  = false;
 
+    /** Модель embedding-векторов по умолчанию. */
+    public static final String  DEFAULT_EMBEDDING_MODEL    = "all-minilm:33m";
+    /** Путь к файлу SQLite долговременной памяти. */
+    public static final String  DEFAULT_MEMORY_DB_PATH     = "memory.sqlite";
+    /** Сколько top-K записей возвращать по embedding-поиску. */
+    public static final int     DEFAULT_MEMORY_TOP_K       = 5;
+    /** Минимальная косинусная близость (0..1). */
+    public static final double  DEFAULT_MEMORY_MIN_SCORE   = 0.35;
+    /** LLM может ЧИТАТЬ из долговременной памяти через [FETCH] recall:… / tool recall_memory. */
+    public static final boolean DEFAULT_ALLOW_LLM_MEMORY   = true;
+    /** LLM может ПИСАТЬ в долговременную память через [FETCH] remember:… / tool remember. */
+    public static final boolean DEFAULT_ALLOW_LLM_MEMORY_WRITE = true;
+
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
@@ -64,11 +77,20 @@ public final class AppConfig {
     public final boolean      allowLlmDbWrite;
     public final JSONArray    dbConnections;
 
+    public final String       embeddingModel;
+    public final String       memoryDbPath;
+    public final int          memoryTopK;
+    public final double       memoryMinScore;
+    public final boolean      allowLlmMemory;
+    public final boolean      allowLlmMemoryWrite;
+
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
                       boolean think, long maxFileStorageBytes, String sourcePath,
                       boolean allowLlmFetch, boolean allowLlmExec, int maxFetchIterations,
-                      boolean allowLlmDb, boolean allowLlmDbWrite, JSONArray dbConnections) {
+                      boolean allowLlmDb, boolean allowLlmDbWrite, JSONArray dbConnections,
+                      String embeddingModel, String memoryDbPath, int memoryTopK,
+                      double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -83,6 +105,12 @@ public final class AppConfig {
         this.allowLlmDb = allowLlmDb;
         this.allowLlmDbWrite = allowLlmDbWrite;
         this.dbConnections = dbConnections;
+        this.embeddingModel = embeddingModel;
+        this.memoryDbPath = memoryDbPath;
+        this.memoryTopK = memoryTopK;
+        this.memoryMinScore = memoryMinScore;
+        this.allowLlmMemory = allowLlmMemory;
+        this.allowLlmMemoryWrite = allowLlmMemoryWrite;
     }
 
     public static AppConfig current() { return current; }
@@ -104,7 +132,13 @@ public final class AppConfig {
                 DEFAULT_MAX_FETCH_ITERATIONS,
                 DEFAULT_ALLOW_LLM_DB,
                 DEFAULT_ALLOW_LLM_DB_WRITE,
-                new JSONArray());
+                new JSONArray(),
+                DEFAULT_EMBEDDING_MODEL,
+                DEFAULT_MEMORY_DB_PATH,
+                DEFAULT_MEMORY_TOP_K,
+                DEFAULT_MEMORY_MIN_SCORE,
+                DEFAULT_ALLOW_LLM_MEMORY,
+                DEFAULT_ALLOW_LLM_MEMORY_WRITE);
     }
 
     public static AppConfig load(String[] args) {
@@ -179,14 +213,20 @@ public final class AppConfig {
                 + "  \"port\": " + DEFAULT_PORT + ",\n"
                 + "  \"ollama_url\": \"" + DEFAULT_OLLAMA_URL + "\",\n"
                 + "  \"model\": \"" + DEFAULT_MODEL + "\",\n"
+                + "  \"embedding_model\": \"" + DEFAULT_EMBEDDING_MODEL + "\",\n"
+                + "  \"memory_db_path\": \"" + DEFAULT_MEMORY_DB_PATH + "\",\n"
+                + "  \"memory_top_k\": " + DEFAULT_MEMORY_TOP_K + ",\n"
+                + "  \"memory_min_score\": " + DEFAULT_MEMORY_MIN_SCORE + ",\n"
                 + "  \"api_keys\": [],\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
                 + "  \"allow_llm_fetch\": " + DEFAULT_ALLOW_LLM_FETCH + ",\n"
                 + "  \"allow_llm_exec\": " + DEFAULT_ALLOW_LLM_EXEC + ",\n"
-                + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
-                + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
                 + "  \"allow_llm_db\": " + DEFAULT_ALLOW_LLM_DB + ",\n"
                 + "  \"allow_llm_db_write\": " + DEFAULT_ALLOW_LLM_DB_WRITE + ",\n"
+                + "  \"allow_llm_memory\": " + DEFAULT_ALLOW_LLM_MEMORY + ",\n"
+                + "  \"allow_llm_memory_write\": " + DEFAULT_ALLOW_LLM_MEMORY_WRITE + ",\n"
+                + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
+                + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
                 + "  \"db_connections\": [],\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
@@ -263,6 +303,21 @@ public final class AppConfig {
             JSONArray dbConnections = o.optJSONArray("db_connections");
             if (dbConnections == null) dbConnections = new JSONArray();
 
+            String embeddingModel = o.optString("embedding_model", DEFAULT_EMBEDDING_MODEL).trim();
+            if (embeddingModel.isEmpty()) embeddingModel = DEFAULT_EMBEDDING_MODEL;
+
+            String memoryDbPath = o.optString("memory_db_path", DEFAULT_MEMORY_DB_PATH).trim();
+            if (memoryDbPath.isEmpty()) memoryDbPath = DEFAULT_MEMORY_DB_PATH;
+
+            int memoryTopK = o.optInt("memory_top_k", DEFAULT_MEMORY_TOP_K);
+            if (memoryTopK <= 0) memoryTopK = DEFAULT_MEMORY_TOP_K;
+
+            double memoryMinScore = o.optDouble("memory_min_score", DEFAULT_MEMORY_MIN_SCORE);
+            if (memoryMinScore < 0 || memoryMinScore > 1) memoryMinScore = DEFAULT_MEMORY_MIN_SCORE;
+
+            boolean allowLlmMemory = o.optBoolean("allow_llm_memory", DEFAULT_ALLOW_LLM_MEMORY);
+            boolean allowLlmMemoryWrite = o.optBoolean("allow_llm_memory_write", DEFAULT_ALLOW_LLM_MEMORY_WRITE);
+
             Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "allow_llm_fetch: " + allowLlmFetch
                     + (o.has("allow_llm_fetch") ? " (явно)" : " (по умолчанию)")
@@ -276,6 +331,14 @@ public final class AppConfig {
                     + (o.has("allow_llm_db_write") ? " (явно)" : " (по умолчанию)")
                     + ", db_connections: " + dbConnections.length()
                     + (o.has("db_connections") ? " (явно)" : " (по умолчанию)"));
+            Log.info(LogSubsystem.CONFIG, "embedding_model: " + embeddingModel
+                    + (o.has("embedding_model") ? " (явно)" : " (по умолчанию)")
+                    + ", memory_db_path: " + memoryDbPath
+                    + (o.has("memory_db_path") ? " (явно)" : " (по умолчанию)")
+                    + ", memory_top_k: " + memoryTopK
+                    + ", memory_min_score: " + memoryMinScore
+                    + ", allow_llm_memory: " + allowLlmMemory
+                    + ", allow_llm_memory_write: " + allowLlmMemoryWrite);
             Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
@@ -291,7 +354,13 @@ public final class AppConfig {
                     maxFetchIterations,
                     allowLlmDb,
                     allowLlmDbWrite,
-                    dbConnections);
+                    dbConnections,
+                    embeddingModel,
+                    memoryDbPath,
+                    memoryTopK,
+                    memoryMinScore,
+                    allowLlmMemory,
+                    allowLlmMemoryWrite);
         } catch (IOException | RuntimeException e) {
             if (required) {
                 Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать " + path + ": " + e.getMessage());
@@ -363,6 +432,7 @@ public final class AppConfig {
         return "AppConfig{port=" + port
                 + ", ollamaUrl='" + ollamaUrl + '\''
                 + ", model='" + model + '\''
+                + ", embeddingModel='" + embeddingModel + '\''
                 + ", apiKeys=" + apiKeys.size()
                 + ", inlineExtensions=" + inlineExtensions.size()
                 + ", think=" + think
@@ -372,6 +442,11 @@ public final class AppConfig {
                 + ", allowLlmDb=" + allowLlmDb
                 + ", allowLlmDbWrite=" + allowLlmDbWrite
                 + ", dbConnections=" + (dbConnections == null ? 0 : dbConnections.length())
+                + ", memoryDbPath='" + memoryDbPath + '\''
+                + ", memoryTopK=" + memoryTopK
+                + ", memoryMinScore=" + memoryMinScore
+                + ", allowLlmMemory=" + allowLlmMemory
+                + ", allowLlmMemoryWrite=" + allowLlmMemoryWrite
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';

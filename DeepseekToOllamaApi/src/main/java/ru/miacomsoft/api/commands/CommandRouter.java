@@ -35,7 +35,9 @@ public final class CommandRouter {
             new SysCommand(),
             new MacroCommand(),
             new LogCommand(),
-            new DbCommand()
+            new DbCommand(),
+            new EmbedCommand(),
+            new MemoryCommand()
     );
 
     private static final List<ContextExpander> EXPANDERS = List.of(
@@ -45,7 +47,9 @@ public final class CommandRouter {
             new ExecCommand(),
             new ShowCommand(),
             new GrepCommand(),
-            new SqlCommand()
+            new SqlCommand(),
+            new RecallCommand(),
+            new RememberCommand()
     );
 
     private CommandRouter() {}
@@ -85,21 +89,14 @@ public final class CommandRouter {
         return false;
     }
 
-    /** Пользовательский ввод без стриминга. */
     public static String tryExpandContext(String input) throws IOException {
         return tryExpandContext(input, false, null);
     }
 
-    /** С проверкой fromLlm, без стриминга. */
     public static String tryExpandContext(String input, boolean fromLlm) throws IOException {
         return tryExpandContext(input, fromLlm, null);
     }
 
-    /**
-     * Полная форма.
-     * @param sink команда, в которую visible-экспандеры (exec:, show:) будут
-     *             писать по мере поступления контента. Может быть null.
-     */
     public static String tryExpandContext(String input, boolean fromLlm,
                                           CommandExecutor.OutputCallback sink) throws IOException {
         if (input == null) return null;
@@ -111,7 +108,6 @@ public final class CommandRouter {
                     throw new IOException("directive not allowed for LLM: " + trimmed
                             + " (check config.json)");
                 }
-                // Для SqlCommand: отметить контекст LLM, чтобы применить read-only.
                 if (fromLlm) {
                     SqlCommand.markFromLlm();
                     try {
@@ -126,7 +122,6 @@ public final class CommandRouter {
         return null;
     }
 
-    /** true, если ввод — visible-экспандер (нужен SSE-поток для стриминга). */
     public static boolean isVisibleExpander(String input) {
         if (input == null) return false;
         String trimmed = input.trim();
@@ -137,7 +132,6 @@ public final class CommandRouter {
         return false;
     }
 
-    /** Найти подходящий экспандер или null. Используется FetchOrchestrator. */
     public static ContextExpander findExpanderFor(String input) {
         if (input == null) return null;
         String trimmed = input.trim();
