@@ -167,7 +167,7 @@ public final class HermesPrompt {
         sb.append("  • If the content of a file is ALREADY present in the chat history, analyze it\n");
         sb.append("    DIRECTLY. Do NOT try to fetch it again or fetch its DDL.\n");
         // ============================================================
-
+        
         sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
         sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
         sb.append("  and that data is NOT already present in the chat history, you CANNOT answer\n");
