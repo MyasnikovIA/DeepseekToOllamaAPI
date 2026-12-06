@@ -10,18 +10,6 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Центральный реестр команд и контекст-экспандеров.
- *
- * tryExpandContext(input, fromLlm, sink):
- *   - fromLlm=false — пользовательский ввод в чат; любой экспандер разрешён;
- *   - fromLlm=true  — директива [FETCH] от LLM; экспандер должен
- *                     вернуть allowedForLlm()=true, иначе — IOException;
- *   - sink != null  — для visibleToUser()-экспандеров (exec:, show:) вывод
- *                     стримится в sink.onOutput(...) по мере готовности;
- *                     для SqlCommand вокруг вызова ставится/снимается
- *                     markFromLlm() — так SqlCommand применяет read-only.
- */
 public final class CommandRouter {
 
     private static final List<Command> COMMANDS = List.of(
@@ -48,6 +36,7 @@ public final class CommandRouter {
             new ExecCommand(),
             new ShowCommand(),
             new GrepCommand(),
+            new SqlBlockExpander(), // <--- ДОБАВЛЕНО СЮДА
             new SqlCommand(),
             new RecallCommand(),
             new RememberCommand()
@@ -106,8 +95,7 @@ public final class CommandRouter {
         for (ContextExpander e : EXPANDERS) {
             if (e.matches(trimmed)) {
                 if (fromLlm && !e.allowedForLlm()) {
-                    throw new IOException("directive not allowed for LLM: " + trimmed
-                            + " (check config.json)");
+                    throw new IOException("directive not allowed for LLM: " + trimmed + " (check config.json)");
                 }
                 if (fromLlm) {
                     SqlCommand.markFromLlm();
