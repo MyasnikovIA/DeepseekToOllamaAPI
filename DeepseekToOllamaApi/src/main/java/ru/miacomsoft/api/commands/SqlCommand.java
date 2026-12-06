@@ -47,7 +47,7 @@ public class SqlCommand implements ContextExpander {
 
         String raw = input.substring(colonIdx + 1).trim();
         if (raw.isEmpty()) {
-            throw new IOException("usage: `sql:<name> <SQL...>` (only output) or `sql+:<name> <SQL...>` (send to LLM).");
+            throw new IOException("usage: `sql:<name> <SQL...>`.");
         }
 
         int nameEnd = 0;
@@ -55,23 +55,21 @@ public class SqlCommand implements ContextExpander {
         String connName = raw.substring(0, nameEnd);
         String sql = nameEnd < raw.length() ? raw.substring(nameEnd).trim() : "";
 
-        // Очистка от markdown-обертки, если пользователь её использовал
-        if (sql.startsWith("```")) {
-            sql = sql.substring(3).trim();
-            if (sql.toLowerCase().startsWith("sql\n")) sql = sql.substring(4).trim();
-            else if (sql.toLowerCase().startsWith("sql ")) sql = sql.substring(4).trim();
-            else if (sql.toLowerCase().startsWith("sql:")) {
-                int nl = sql.indexOf('\n');
-                if (nl > 0) sql = sql.substring(nl + 1).trim();
-            }
-            if (sql.endsWith("```")) {
-                sql = sql.substring(0, sql.length() - 3).trim();
-            }
-        }
-
         if (sql.isEmpty()) {
             throw new IOException("no SQL provided for connection `" + connName + "`.");
         }
+
+        // === САНИТАЙЗЕР: убираем кавычки по краям ===
+        if (sql.startsWith("\"") && sql.endsWith("\"")) {
+            sql = sql.substring(1, sql.length() - 1).trim();
+        } else if (sql.startsWith("\"") || sql.startsWith("'")) {
+            sql = sql.substring(1).trim();
+        } else if (sql.endsWith("\"")) {
+            sql = sql.substring(0, sql.length() - 1).trim();
+        }
+
+        // === САНИТАЙЗЕР: удаляем SQL-комментарии, которые ломают запрос при склейке в одну строку ===
+        sql = stripSqlComments(sql);
 
         DbConnectionInfo info = DbRegistry.get(connName);
         if (info == null) {
@@ -93,6 +91,19 @@ public class SqlCommand implements ContextExpander {
             Log.warn(LogSubsystem.CMD, msg);
             throw new IOException(msg);
         }
+    }
+
+    /**
+     * Удаляет комментарии из SQL, чтобы они не ломали запрос при передаче в одну строку.
+     */
+    private static String stripSqlComments(String sql) {
+        if (sql == null) return null;
+        // 1. Удаляем блочные комментарии /* ... */
+        String noBlock = sql.replaceAll("(?s)/\\*.*?\\*/", " ");
+        // 2. Удаляем строчные комментарии -- ...
+        String noLine = noBlock.replaceAll("(?m)--.*$", "");
+        // 3. Схлопываем лишние пробелы и переносы строк
+        return noLine.replaceAll("\\s+", " ").trim();
     }
 
     @Override

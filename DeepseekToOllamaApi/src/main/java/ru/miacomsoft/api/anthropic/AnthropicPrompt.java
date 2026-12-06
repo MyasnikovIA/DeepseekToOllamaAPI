@@ -7,87 +7,11 @@ import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.core.RuntimeState;
 
 import java.util.List;
+import java.util.Locale;
 
-/**
- * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые
- * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep:/sql:/recall:
- * для запроса дополнительного контекста перед ответом.
- */
 public final class AnthropicPrompt {
 
     public static final String FETCH_PROTOCOL_MARKER = "[FETCH-PROTOCOL]";
-
-    private static final String HEADER = String.join("\n",
-            "[FETCH-PROTOCOL]",
-            "",
-            "You can request additional context before answering. Use this when the",
-            "user's question depends on content you do not currently have.",
-            "",
-            "Emit one or more directives on their own lines, each starting with [FETCH]",
-            "followed immediately by the fetch command. There are two CATEGORIES:",
-            "",
-            "A) CONTEXT-ONLY (content is loaded into your context; the human user",
-            "   does NOT see the content directly — only a short progress line):",
-            "",
-            "     [FETCH] read:<path>            — load a single text file",
-            "     [FETCH] readdir:<path>         — load all text files in a directory",
-            "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)",
-            "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection",
-            "     [FETCH] recall:key:<name>      — read an entry from long-term memory",
-            "     [FETCH] recall:search:<query>  — semantic search in long-term memory");
-
-    private static final String VISIBLE_BASE = String.join("\n",
-            "",
-            "B) VISIBLE + HISTORY (content is streamed to the user in the chat AND",
-            "   recorded in conversation history, so subsequent answers account for it):",
-            "",
-            "     [FETCH] show:<path>            — read a file (or list a dir) and DISPLAY it",
-            "     [FETCH] grep:<text> [in <path>] [-i]",
-            "                                    — search for a text fragment in files under",
-            "                                      a directory (recursive)");
-
-    private static final String EXEC_BLOCK = String.join("\n",
-            "",
-            "     [FETCH] exec:<shell-command>   — run a non-interactive shell command",
-            "",
-            "   IMPORTANT about exec: it runs on the machine hosting this proxy with the",
-            "   privileges of the proxy process. Use it for read-only, informational",
-            "   commands only. exec: is NON-INTERACTIVE — stdin is closed.");
-
-    private static final String WHEN_TO_USE = String.join("\n",
-            "",
-            "   WHEN TO USE WHICH:",
-            "     • read: / readdir: / curl: — when YOU need the content but the user",
-            "       does not need to see it.",
-            "     • show: — when you want to PRESENT a file's contents to the user.",
-            "     • grep: — when you need to FIND where some symbol lives.",
-            "     • sql:  — when you need data from a relational database (see DATABASES below).",
-            "     • recall:key:<name> / recall:search:<query> — when the user asks about",
-            "       something that may be stored in the long-term memory (see MEMORY below).",
-            "     • exec: (if available) — when you need to inspect runtime state.",
-            "     • If you just need to list files, use `exec:dir <path>` (Windows) or `exec:ls -la <path>` (Unix).");
-
-    private static final String PATHS = String.join("\n",
-            "",
-            "Path rules for read:/readdir:/show:/grep:",
-            "  • `path` or `./path` — relative to the working directory.",
-            "  • `~/path` — relative to the user home.",
-            "  • `/abs/path` or `C:\\\\abs\\\\path` — absolute.",
-            "  • `@path` — relative to the directory of the LAST read file.");
-
-    private static final String EXAMPLES = String.join("\n",
-            "",
-            "Examples:",
-            "  [FETCH] read:@../config/settings.xml",
-            "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
-            "  [FETCH] show:@../config/settings.xml",
-            "  [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42",
-            "  [FETCH] recall:key:prod-db",
-            "  [FETCH] recall:search:connection parameters for staging",
-            "",
-            "If you do not need additional context, answer normally and do NOT emit any",
-            "[FETCH] directives.",
-            "[/FETCH-PROTOCOL]");
 
     private AnthropicPrompt() {}
 
@@ -102,34 +26,137 @@ public final class AnthropicPrompt {
         if (!cfg.allowLlmFetch) return base;
         if (alreadyInjected(original)) return original;
 
+        String conn = currentConnectionName();
+        String dialect = activeConnectionType();
+
         StringBuilder protocol = new StringBuilder();
-        protocol.append(HEADER);
-        protocol.append("\n").append(VISIBLE_BASE);
+        protocol.append(headerBlock(conn));
+        protocol.append("\n").append(visibleBaseBlock());
         if (cfg.allowLlmExec) {
-            protocol.append("\n").append(EXEC_BLOCK);
+            protocol.append("\n").append(execBlock());
             protocol.append("\n").append(osBlock());
         }
-        protocol.append("\n").append(WHEN_TO_USE);
-        protocol.append("\n").append(PATHS);
+        protocol.append("\n").append(whenToUseBlock());
+        protocol.append("\n").append(pathsBlock());
 
-        String db = dbBlock();
+        String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) protocol.append("\n").append(db);
 
         String mem = memoryBlock();
         if (!mem.isEmpty()) protocol.append("\n").append(mem);
 
-        protocol.append("\n").append(EXAMPLES);
+        protocol.append("\n").append(examplesBlock(conn));
 
         if (base.isEmpty()) return protocol.toString();
         return base + "\n\n" + protocol;
     }
 
-    /**
-     * Блок DATABASES — перечисляет доступные именованные подключения,
-     * объясняет, как создать новое подключение, и содержит КРИТИЧЕСКОЕ
-     * правило про имена колонок при генерации SQL (см. SQL COLUMN NAMES).
-     */
-    private static String dbBlock() {
+    private static String currentConnectionName() {
+        String last = RuntimeState.getLastDbConnection();
+        if (last != null && !last.isBlank()) return last;
+        List<DbConnectionInfo> list = DbRegistry.list();
+        if (!list.isEmpty()) return list.get(0).name;
+        return "<name>";
+    }
+
+    private static String activeConnectionType() {
+        String last = RuntimeState.getLastDbConnection();
+        if (last != null && !last.isBlank()) {
+            DbConnectionInfo info = DbRegistry.get(last);
+            if (info != null) return info.effectiveType();
+        }
+        List<DbConnectionInfo> list = DbRegistry.list();
+        if (!list.isEmpty()) return list.get(0).effectiveType();
+        return "";
+    }
+
+    private static String headerBlock(String conn) {
+        return String.join("\n",
+                "[FETCH-PROTOCOL]",
+                "",
+                "You can request additional context before answering. Use this when the",
+                "user's question depends on content you do not currently have.",
+                "",
+                "Emit one or more directives on their own lines, each starting with [FETCH]",
+                "followed immediately by the fetch command. There are two CATEGORIES:",
+                "",
+                "A) CONTEXT-ONLY (content is loaded into your context; the human user",
+                "   does NOT see the content directly — only a short progress line):",
+                "",
+                "     [FETCH] read:<path>            — load a single text file",
+                "     [FETCH] readdir:<path>         — load all text files in a directory",
+                "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)",
+                "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection",
+                "     [FETCH] recall:key:<name>      — read an entry from long-term memory",
+                "     [FETCH] recall:search:<query>  — semantic search in long-term memory",
+                "",
+                "   ACTUAL connection name to use in examples: `" + conn + "`");
+    }
+
+    private static String visibleBaseBlock() {
+        return String.join("\n",
+                "",
+                "B) VISIBLE + HISTORY (content is streamed to the user in the chat AND",
+                "   recorded in conversation history, so subsequent answers account for it):",
+                "",
+                "     [FETCH] show:<path>            — read a file (or list a dir) and DISPLAY it",
+                "     [FETCH] grep:<text> [in <path>] [-i]",
+                "                                    — search for a text fragment in files under",
+                "                                      a directory (recursive)");
+    }
+
+    private static String execBlock() {
+        return String.join("\n",
+                "",
+                "     [FETCH] exec:<shell-command>   — run a non-interactive shell command",
+                "",
+                "   IMPORTANT about exec: it runs on the machine hosting this proxy with the",
+                "   privileges of the proxy process. Use it for read-only, informational",
+                "   commands only. exec: is NON-INTERACTIVE — stdin is closed.");
+    }
+
+    private static String whenToUseBlock() {
+        return String.join("\n",
+                "",
+                "   WHEN TO USE WHICH:",
+                "     • read: / readdir: / curl: — when YOU need the content but the user",
+                "       does not need to see it.",
+                "     • show: — when you want to PRESENT a file's contents to the user.",
+                "     • grep: — when you need to FIND where some symbol lives.",
+                "     • sql:  — when you need data from a relational database (see DATABASES below).",
+                "     • recall:key:<name> / recall:search:<query> — when the user asks about",
+                "       something that may be stored in the long-term memory (see MEMORY below).",
+                "     • exec: (if available) — when you need to inspect runtime state.",
+                "     • If you just need to list files, use `exec:dir <path>` (Windows) or `exec:ls -la <path>` (Unix).");
+    }
+
+    private static String pathsBlock() {
+        return String.join("\n",
+                "",
+                "Path rules for read:/readdir:/show:/grep:",
+                "  • `path` or `./path` — relative to the working directory.",
+                "  • `~/path` — relative to the user home.",
+                "  • `/abs/path` or `C:\\\\abs\\\\path` — absolute.",
+                "  • `@path` — relative to the directory of the LAST read file.");
+    }
+
+    private static String examplesBlock(String conn) {
+        return String.join("\n",
+                "",
+                "Examples:",
+                "  [FETCH] read:@../config/settings.xml",
+                "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
+                "  [FETCH] show:@../config/settings.xml",
+                "  [FETCH] sql:" + conn + " SELECT id, name FROM users WHERE id = 42",
+                "  [FETCH] recall:key:prod-db",
+                "  [FETCH] recall:search:connection parameters for staging",
+                "",
+                "If you do not need additional context, answer normally and do NOT emit any",
+                "[FETCH] directives.",
+                "[/FETCH-PROTOCOL]");
+    }
+
+    private static String dbBlock(String conn, String dialect) {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return "";
 
@@ -148,7 +175,7 @@ public final class AnthropicPrompt {
         } else {
             sb.append("You may run SQL against named database connections. ");
         }
-        sb.append("Example: [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42\n");
+        sb.append("Example: [FETCH] sql:").append(conn).append(" SELECT id, name FROM users WHERE id = 42\n");
 
         if (!connections.isEmpty()) {
             sb.append("Available connections (source is where the entry comes from):\n");
@@ -185,24 +212,62 @@ public final class AnthropicPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
-        // ============================================================
-        //  КРИТИЧЕСКОЕ ПРАВИЛО ПРО КОЛОНКИ SQL
-        // ============================================================
+        sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
+        sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
+        sb.append("  and that data is NOT already present in the chat history, you CANNOT answer\n");
+        sb.append("  with fake data. DO NOT invent rows, DO NOT create sample tables.\n");
+        sb.append("  Instead, you MUST generate an EXECUTABLE SQL command (see below) so the\n");
+        sb.append("  user can run it to get the real data.\n");
+
+        sb.append("\nCONNECTION NAME — CRITICAL RULE:\n");
+        sb.append("  The user works with ONE database at a time. The ACTIVE connection is\n");
+        sb.append("  `").append(conn).append("` — this is the name that was used most recently.\n");
+        sb.append("  When you generate an SQL command for the user, you MUST use the actual\n");
+        sb.append("  connection name from the \"Available connections\" list above. NEVER invent\n");
+        sb.append("  a name like `prod`, `test`, `db` or any placeholder UNLESS it literally\n");
+        sb.append("  appears in the list.\n");
+
         sb.append("\nSQL COLUMN NAMES — CRITICAL RULES:\n");
         sb.append("  1. When writing a SELECT/INSERT/UPDATE query, ONLY use column names that\n");
-        sb.append("     PHYSICALLY EXIST in the DDL (CREATE TABLE / Oracle View) provided in the\n");
-        sb.append("     chat history for that SPECIFIC object.\n");
+        sb.append("     PHYSICALLY EXIST in the DDL provided in the chat history for that SPECIFIC object.\n");
         sb.append("  2. NEVER mix columns of a VIEW with columns of its base TABLE, or vice versa.\n");
-        sb.append("     A view and its base table often have DIFFERENT column sets!\n");
         sb.append("  3. A column that appears in a view's DDL as an ALIAS of a function call\n");
         sb.append("     (e.g. `D_PKG_HEADDOCTOR.GET_ACTUAL_ON_DATE(...) HEADDOCTOR_FIO`) is a\n");
-        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT\n");
-        sb.append("     contain it. Querying the base table with such a column causes ORA-00904.\n");
+        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT contain it.\n");
         sb.append("  4. If the user asks for a column that is not in the TABLE DDL, but IS in the\n");
         sb.append("     VIEW DDL — query the VIEW, not the TABLE.\n");
-        sb.append("  5. When in doubt, ask the user to run `ddl: <conn> <obj1> <obj2>` to load the\n");
-        sb.append("     actual DDL of the objects you plan to query, then base your SQL strictly\n");
-        sb.append("     on those column names.\n");
+
+        sb.append("\nEXECUTABLE SQL FORMATTING — CRITICAL:\n");
+        sb.append("  When you provide an SQL query for the user to execute, you MUST format it as a\n");
+        sb.append("  ready-to-run proxy command inside a ```text block (NOT ```sql). The FIRST LINE\n");
+        sb.append("  must be `sql:").append(conn).append(" <SQL_QUERY>` — with the ACTUAL connection\n");
+        sb.append("  name `").append(conn).append("`, NOT a placeholder. The user can then copy\n");
+        sb.append("  the whole block and paste it into the chat to execute it.\n");
+        sb.append("  Example:\n");
+        sb.append("  ```text\n");
+        sb.append("  sql:").append(conn).append(" ").append(firstRowsExample(dialect)).append("\n");
+        sb.append("  ```\n");
+        sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
+        sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
+        sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
+        sb.append("  DO NOT INCLUDE ANY SQL COMMENTS (`--` or `/* */`) IN THE GENERATED QUERY.\n");
+
+        sb.append("\nSQL DIALECT RULES — CRITICAL:\n");
+        sb.append(dialectRules(dialect)).append("\n");
+
+        sb.append("\nEXECUTABLE SQL FORMATTING — CRITICAL:\n");
+        sb.append("  When you provide an SQL query for the user to execute, you MUST format it as a\n");
+        sb.append("  ready-to-run proxy command inside a ```text block (NOT ```sql). The FIRST LINE\n");
+        sb.append("  must be `sql:").append(conn).append(" <SQL_QUERY>` — with the ACTUAL connection\n");
+        sb.append("  name `").append(conn).append("`, NOT a placeholder. The user can then copy\n");
+        sb.append("  the whole block and paste it into the chat to execute it.\n");
+        sb.append("  Example:\n");
+        sb.append("  ```text\n");
+        sb.append("  sql:").append(conn).append(" ").append(firstRowsExample(dialect)).append("\n");
+        sb.append("  ```\n");
+        sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
+        sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
+        sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
 
         if (!cfg.allowLlmDbWrite) {
             sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
@@ -214,9 +279,69 @@ public final class AnthropicPrompt {
         return sb.toString();
     }
 
-    /**
-     * Блок LONG-TERM MEMORY — описывает директивы recall: и (если разрешено) remember:.
-     */
+    private static String dialectRules(String type) {
+        String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
+        switch (t) {
+            case "oracle":
+                return String.join("\n",
+                        "  Active database: ORACLE. You MUST use Oracle SQL syntax.",
+                        "  • Row limiting: NOT `LIMIT`. Use `WHERE ROWNUM <= N` or `FETCH FIRST N ROWS ONLY` (12c+).",
+                        "    ✓ SELECT * FROM t WHERE ROWNUM <= 3",
+                        "    ✗ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: NO `ILIKE`. Use `UPPER(col) LIKE UPPER('%x%')`.",
+                        "  • String concat: `||` (NOT `CONCAT()` or `+`).",
+                        "  • Boolean: NO native BOOLEAN. Use `NUMBER(1)` with 0/1, or `VARCHAR2('Y'/'N')`.",
+                        "  • Identity / autoincrement: NO `SERIAL` / `AUTO_INCREMENT`. Use sequences or `GENERATED AS IDENTITY`.",
+                        "  • Dates: `TO_DATE('2024-01-01','YYYY-MM-DD')` or ANSI `DATE '2024-01-01'`.",
+                        "  • NULL fallback: `NVL(col, default)` or `COALESCE(...)`. `NVL2` / `DECODE` also available.");
+            case "postgresql":
+                return String.join("\n",
+                        "  Active database: POSTGRESQL. You MUST use PostgreSQL SQL syntax.",
+                        "  • Row limiting: `LIMIT N` or `FETCH FIRST N ROWS ONLY`.",
+                        "    ✓ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: `ILIKE` is supported, or `LOWER(col) LIKE LOWER('%x%')`.",
+                        "  • String concat: `||` or `CONCAT()`.",
+                        "  • Boolean: native `BOOLEAN` type (`TRUE` / `FALSE`).",
+                        "  • Identity / autoincrement: `SERIAL`, `BIGSERIAL`, or `GENERATED ALWAYS AS IDENTITY`.",
+                        "  • Casts: `col::type` or `CAST(col AS type)`.",
+                        "  • NULL fallback: `COALESCE(...)` or `NULLIF(...)`. `NVL` / `NVL2` are NOT supported.",
+                        "  • Pagination: `LIMIT N OFFSET M`.");
+            case "sqlite":
+                return String.join("\n",
+                        "  Active database: SQLITE. You MUST use SQLite SQL syntax.",
+                        "  • Row limiting: `LIMIT N` or `LIMIT N OFFSET M`.",
+                        "    ✓ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: NO `ILIKE`. `LIKE` is case-insensitive for ASCII by default;",
+                        "    for Unicode use `UPPER(col) LIKE UPPER('%x%')`.",
+                        "  • String concat: `||`.",
+                        "  • Boolean: NO `BOOLEAN` type. Use `INTEGER` with 0/1.",
+                        "  • Identity / autoincrement: `INTEGER PRIMARY KEY AUTOINCREMENT`.",
+                        "  • Dates: no native DATE type. Use `date()`, `datetime()`, `strftime()` on TEXT/INTEGER.",
+                        "  • NULL fallback: `IFNULL(col, default)` or `COALESCE(...)`. `NVL` / `NVL2` are NOT supported.");
+            default:
+                return String.join("\n",
+                        "  Active database type: UNKNOWN (no connection selected, or empty registry).",
+                        "  • Use ANSI SQL where possible.",
+                        "  • Row limiting: prefer `FETCH FIRST N ROWS ONLY` (SQL:2008).",
+                        "  • String concat: `||` (ANSI).",
+                        "  • NULL fallback: `COALESCE(...)` (ANSI).",
+                        "  • If the target is Oracle — use `ROWNUM`; if PostgreSQL/SQLite — use `LIMIT`.");
+        }
+    }
+
+    private static String firstRowsExample(String type) {
+        String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
+        switch (t) {
+            case "oracle":
+                return "SELECT * FROM users WHERE ROWNUM <= 20";
+            case "postgresql":
+            case "sqlite":
+                return "SELECT * FROM users LIMIT 20";
+            default:
+                return "SELECT * FROM users FETCH FIRST 20 ROWS ONLY";
+        }
+    }
+
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmMemory) return "";
@@ -251,7 +376,6 @@ public final class AnthropicPrompt {
         return sb.toString();
     }
 
-    /** Блок SHELL ENVIRONMENT — только для fetch-protocol (в tool-mode свой формат). */
     private static String osBlock() {
         String os = System.getProperty("os.name", "").toLowerCase();
         String osName = System.getProperty("os.name", "?");

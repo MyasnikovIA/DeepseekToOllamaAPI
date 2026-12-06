@@ -1,16 +1,14 @@
 package ru.miacomsoft.api.hermes;
 
+import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.db.DbConnectionInfo;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.AppConfig;
 
 import java.util.List;
+import java.util.Locale;
 
-/**
- * Hermes-промпт: [SYSTEM INSTRUCTION: TOOL MODE] — инструкция использовать
- * нативные JSON tool-calls вместо текстовых [FETCH]-директив.
- */
 public final class HermesPrompt {
 
     public static final String TOOL_MODE_MARKER = "[SYSTEM INSTRUCTION: TOOL MODE]";
@@ -21,6 +19,8 @@ public final class HermesPrompt {
         String os = System.getProperty("os.name", "").toLowerCase();
         boolean isWin = os.contains("win");
         String osName = System.getProperty("os.name", "?");
+        String conn = currentConnectionName();
+        String dialect = activeConnectionType();
 
         String ex1 = isWin
                 ? "{\"tool\": \"execute_command\", \"args\": [\"dir\", \"C:\\\\!del\"]}"
@@ -46,9 +46,11 @@ public final class HermesPrompt {
                 "Example for listing files:",
                 ex1,
                 "or",
-                ex2));
+                ex2,
+                "",
+                "ACTIVE database connection name for examples: `" + conn + "`"));
 
-        String db = dbBlock();
+        String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) sb.append("\n").append(db);
 
         String mem = memoryBlock();
@@ -69,14 +71,26 @@ public final class HermesPrompt {
                 : base + "\n\n" + toolModeHint();
     }
 
-    /**
-     * Блок DATABASES для tool-mode: инструмент "query_database" должен быть
-     * объявлен в tools[] (OpenAIChatHandler / AnthropicMessagesHandler добавляют
-     * его автоматически при allow_llm_db=true).
-     *
-     * Содержит КРИТИЧЕСКОЕ правило про имена колонок (SQL COLUMN NAMES).
-     */
-    private static String dbBlock() {
+    private static String currentConnectionName() {
+        String last = RuntimeState.getLastDbConnection();
+        if (last != null && !last.isBlank()) return last;
+        List<DbConnectionInfo> list = DbRegistry.list();
+        if (!list.isEmpty()) return list.get(0).name;
+        return "<name>";
+    }
+
+    private static String activeConnectionType() {
+        String last = RuntimeState.getLastDbConnection();
+        if (last != null && !last.isBlank()) {
+            DbConnectionInfo info = DbRegistry.get(last);
+            if (info != null) return info.effectiveType();
+        }
+        List<DbConnectionInfo> list = DbRegistry.list();
+        if (!list.isEmpty()) return list.get(0).effectiveType();
+        return "";
+    }
+
+    private static String dbBlock(String conn, String dialect) {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return "";
 
@@ -95,8 +109,9 @@ public final class HermesPrompt {
             sb.append("You can run SQL against named database connections. ");
         }
         sb.append("Call the `query_database` tool with arguments:\n");
-        sb.append("  { \"connection\": \"<name>\", \"sql\": \"<SQL query>\" }\n");
-        sb.append("Example: { \"connection\": \"prod\", \"sql\": \"SELECT id, name FROM users WHERE id = 42\" }\n");
+        sb.append("  { \"connection\": \"").append(conn).append("\", \"sql\": \"<SQL query>\" }\n");
+        sb.append("Example: { \"connection\": \"").append(conn)
+                .append("\", \"sql\": \"SELECT id, name FROM users WHERE id = 42\" }\n");
 
         if (!connections.isEmpty()) {
             sb.append("Available connections (source is where the entry comes from):\n");
@@ -134,24 +149,62 @@ public final class HermesPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
-        // ============================================================
-        //  КРИТИЧЕСКОЕ ПРАВИЛО ПРО КОЛОНКИ SQL
-        // ============================================================
+        sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
+        sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
+        sb.append("  and that data is NOT already present in the chat history, you CANNOT answer\n");
+        sb.append("  with fake data. DO NOT invent rows, DO NOT create sample tables.\n");
+        sb.append("  Instead, you MUST generate an EXECUTABLE SQL command (see below) so the\n");
+        sb.append("  user can run it to get the real data.\n");
+
+        sb.append("\nCONNECTION NAME — CRITICAL RULE:\n");
+        sb.append("  The user works with ONE database at a time. The ACTIVE connection is\n");
+        sb.append("  `").append(conn).append("` — this is the name that was used most recently.\n");
+        sb.append("  When you generate an SQL command for the user, you MUST use the actual\n");
+        sb.append("  connection name from the \"Available connections\" list above. NEVER invent\n");
+        sb.append("  a name like `prod`, `test`, `db` or any placeholder UNLESS it literally\n");
+        sb.append("  appears in the list.\n");
+
         sb.append("\nSQL COLUMN NAMES — CRITICAL RULES:\n");
         sb.append("  1. When writing a SELECT/INSERT/UPDATE query, ONLY use column names that\n");
-        sb.append("     PHYSICALLY EXIST in the DDL (CREATE TABLE / Oracle View) provided in the\n");
-        sb.append("     chat history for that SPECIFIC object.\n");
+        sb.append("     PHYSICALLY EXIST in the DDL provided in the chat history for that SPECIFIC object.\n");
         sb.append("  2. NEVER mix columns of a VIEW with columns of its base TABLE, or vice versa.\n");
-        sb.append("     A view and its base table often have DIFFERENT column sets!\n");
         sb.append("  3. A column that appears in a view's DDL as an ALIAS of a function call\n");
         sb.append("     (e.g. `D_PKG_HEADDOCTOR.GET_ACTUAL_ON_DATE(...) HEADDOCTOR_FIO`) is a\n");
-        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT\n");
-        sb.append("     contain it. Querying the base table with such a column causes ORA-00904.\n");
+        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT contain it.\n");
         sb.append("  4. If the user asks for a column that is not in the TABLE DDL, but IS in the\n");
         sb.append("     VIEW DDL — query the VIEW, not the TABLE.\n");
-        sb.append("  5. When in doubt, ask the user to run `ddl: <conn> <obj1> <obj2>` to load the\n");
-        sb.append("     actual DDL of the objects you plan to query, then base your SQL strictly\n");
-        sb.append("     on those column names.\n");
+
+        sb.append("\nEXECUTABLE SQL FORMATTING — CRITICAL:\n");
+        sb.append("  When you provide an SQL query for the user to execute, you MUST format it as a\n");
+        sb.append("  ready-to-run proxy command inside a ```text block (NOT ```sql). The FIRST LINE\n");
+        sb.append("  must be `sql:").append(conn).append(" <SQL_QUERY>` — with the ACTUAL connection\n");
+        sb.append("  name `").append(conn).append("`, NOT a placeholder. The user can then copy\n");
+        sb.append("  the whole block and paste it into the chat to execute it.\n");
+        sb.append("  Example:\n");
+        sb.append("  ```text\n");
+        sb.append("  sql:").append(conn).append(" ").append(firstRowsExample(dialect)).append("\n");
+        sb.append("  ```\n");
+        sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
+        sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
+        sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
+        sb.append("  DO NOT INCLUDE ANY SQL COMMENTS (`--` or `/* */`) IN THE GENERATED QUERY.\n");
+
+        sb.append("\nSQL DIALECT RULES — CRITICAL:\n");
+        sb.append(dialectRules(dialect)).append("\n");
+
+        sb.append("\nEXECUTABLE SQL FORMATTING — CRITICAL:\n");
+        sb.append("  When you provide an SQL query for the user to execute, you MUST format it as a\n");
+        sb.append("  ready-to-run proxy command inside a ```text block (NOT ```sql). The FIRST LINE\n");
+        sb.append("  must be `sql:").append(conn).append(" <SQL_QUERY>` — with the ACTUAL connection\n");
+        sb.append("  name `").append(conn).append("`, NOT a placeholder. The user can then copy\n");
+        sb.append("  the whole block and paste it into the chat to execute it.\n");
+        sb.append("  Example:\n");
+        sb.append("  ```text\n");
+        sb.append("  sql:").append(conn).append(" ").append(firstRowsExample(dialect)).append("\n");
+        sb.append("  ```\n");
+        sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
+        sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
+        sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
 
         if (!cfg.allowLlmDbWrite) {
             sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
@@ -164,11 +217,69 @@ public final class HermesPrompt {
         return sb.toString();
     }
 
-    /**
-     * Блок LONG-TERM MEMORY для tool-mode:
-     *   - "recall_memory" — читает записи по key или через semantic search;
-     *   - "remember_memory" — пишет новую пару key→value (только если allow_llm_memory_write=true).
-     */
+    private static String dialectRules(String type) {
+        String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
+        switch (t) {
+            case "oracle":
+                return String.join("\n",
+                        "  Active database: ORACLE. You MUST use Oracle SQL syntax.",
+                        "  • Row limiting: NOT `LIMIT`. Use `WHERE ROWNUM <= N` or `FETCH FIRST N ROWS ONLY` (12c+).",
+                        "    ✓ SELECT * FROM t WHERE ROWNUM <= 3",
+                        "    ✗ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: NO `ILIKE`. Use `UPPER(col) LIKE UPPER('%x%')`.",
+                        "  • String concat: `||` (NOT `CONCAT()` or `+`).",
+                        "  • Boolean: NO native BOOLEAN. Use `NUMBER(1)` with 0/1, or `VARCHAR2('Y'/'N')`.",
+                        "  • Identity / autoincrement: NO `SERIAL` / `AUTO_INCREMENT`. Use sequences or `GENERATED AS IDENTITY`.",
+                        "  • Dates: `TO_DATE('2024-01-01','YYYY-MM-DD')` or ANSI `DATE '2024-01-01'`.",
+                        "  • NULL fallback: `NVL(col, default)` or `COALESCE(...)`. `NVL2` / `DECODE` also available.");
+            case "postgresql":
+                return String.join("\n",
+                        "  Active database: POSTGRESQL. You MUST use PostgreSQL SQL syntax.",
+                        "  • Row limiting: `LIMIT N` or `FETCH FIRST N ROWS ONLY`.",
+                        "    ✓ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: `ILIKE` is supported, or `LOWER(col) LIKE LOWER('%x%')`.",
+                        "  • String concat: `||` or `CONCAT()`.",
+                        "  • Boolean: native `BOOLEAN` type (`TRUE` / `FALSE`).",
+                        "  • Identity / autoincrement: `SERIAL`, `BIGSERIAL`, or `GENERATED ALWAYS AS IDENTITY`.",
+                        "  • Casts: `col::type` or `CAST(col AS type)`.",
+                        "  • NULL fallback: `COALESCE(...)` or `NULLIF(...)`. `NVL` / `NVL2` are NOT supported.",
+                        "  • Pagination: `LIMIT N OFFSET M`.");
+            case "sqlite":
+                return String.join("\n",
+                        "  Active database: SQLITE. You MUST use SQLite SQL syntax.",
+                        "  • Row limiting: `LIMIT N` or `LIMIT N OFFSET M`.",
+                        "    ✓ SELECT * FROM t LIMIT 3",
+                        "  • Case-insensitive match: NO `ILIKE`. `LIKE` is case-insensitive for ASCII by default;",
+                        "    for Unicode use `UPPER(col) LIKE UPPER('%x%')`.",
+                        "  • String concat: `||`.",
+                        "  • Boolean: NO `BOOLEAN` type. Use `INTEGER` with 0/1.",
+                        "  • Identity / autoincrement: `INTEGER PRIMARY KEY AUTOINCREMENT`.",
+                        "  • Dates: no native DATE type. Use `date()`, `datetime()`, `strftime()` on TEXT/INTEGER.",
+                        "  • NULL fallback: `IFNULL(col, default)` or `COALESCE(...)`. `NVL` / `NVL2` are NOT supported.");
+            default:
+                return String.join("\n",
+                        "  Active database type: UNKNOWN (no connection selected, or empty registry).",
+                        "  • Use ANSI SQL where possible.",
+                        "  • Row limiting: prefer `FETCH FIRST N ROWS ONLY` (SQL:2008).",
+                        "  • String concat: `||` (ANSI).",
+                        "  • NULL fallback: `COALESCE(...)` (ANSI).",
+                        "  • If the target is Oracle — use `ROWNUM`; if PostgreSQL/SQLite — use `LIMIT`.");
+        }
+    }
+
+    private static String firstRowsExample(String type) {
+        String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
+        switch (t) {
+            case "oracle":
+                return "SELECT * FROM users WHERE ROWNUM <= 20";
+            case "postgresql":
+            case "sqlite":
+                return "SELECT * FROM users LIMIT 20";
+            default:
+                return "SELECT * FROM users FETCH FIRST 20 ROWS ONLY";
+        }
+    }
+
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmMemory) return "";
