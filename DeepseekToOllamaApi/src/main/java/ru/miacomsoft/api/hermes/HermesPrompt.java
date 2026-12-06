@@ -20,7 +20,8 @@ import java.util.List;
  *   - использовать команды текущей ОС.
  *
  * Динамические блоки (включаются только если в системе есть что показать):
- *   - DATABASES      (allow_llm_db=true, DbRegistry не пуст) — tool "query_database"
+ *   - DATABASES      (allow_llm_db=true, DbRegistry не пуст или есть возможность
+ *                     создать подключение через память) — tool "query_database"
  *   - LONG-TERM MEMORY (allow_llm_memory=true, MemoryService активен) — tools
  *                     "recall_memory" и (опционально) "remember_memory"
  */
@@ -30,11 +31,6 @@ public final class HermesPrompt {
 
     private HermesPrompt() {}
 
-    /**
-     * Возвращает блок TOOL MODE с подстановкой текущей ОС и примерами
-     * под Windows / Unix, а также (если включены) блоками DATABASES и
-     * LONG-TERM MEMORY.
-     */
     public static String toolModeHint() {
         String os = System.getProperty("os.name", "").toLowerCase();
         boolean isWin = os.contains("win");
@@ -75,15 +71,10 @@ public final class HermesPrompt {
         return sb.toString();
     }
 
-    /** true, если system-промпт уже содержит [SYSTEM INSTRUCTION: TOOL MODE]. */
     public static boolean alreadyInjected(String systemText) {
         return systemText != null && systemText.contains(TOOL_MODE_MARKER);
     }
 
-    /**
-     * Возвращает original + блок TOOL MODE. Если original уже содержит маркер —
-     * возвращает original без изменений.
-     */
     public static String withToolMode(String original) {
         String base = original == null ? "" : original.trim();
         if (alreadyInjected(base)) return original;
@@ -96,30 +87,76 @@ public final class HermesPrompt {
      * Блок DATABASES для tool-mode: инструмент "query_database" должен быть
      * объявлен в tools[] (OpenAIChatHandler / AnthropicMessagesHandler добавляют
      * его автоматически при allow_llm_db=true).
+     *
+     * Объясняет LLM:
+     *   - источники подключений (config / memory / runtime);
+     *   - как создать новое подключение, если его нет в списке
+     *     (remember_memory с category=db_connection — постоянно;
+     *      либо попросить пользователя через `db: add ...` — на сессию).
      */
     private static String dbBlock() {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return "";
 
         List<DbConnectionInfo> connections = DbRegistry.list();
-        if (connections.isEmpty()) return "";
+        boolean memoryWritable = cfg.allowLlmMemory && cfg.allowLlmMemoryWrite
+                && MemoryService.enabled();
+        boolean memoryReadable = cfg.allowLlmMemory && MemoryService.enabled();
+
+        if (connections.isEmpty() && !memoryWritable) return "";
 
         StringBuilder sb = new StringBuilder();
         sb.append("DATABASES (via `query_database` tool):\n");
-        sb.append("You can run SQL against named database connections. ");
+        if (connections.isEmpty()) {
+            sb.append("Currently NO database connections are registered. ");
+        } else {
+            sb.append("You can run SQL against named database connections. ");
+        }
         sb.append("Call the `query_database` tool with arguments:\n");
         sb.append("  { \"connection\": \"<name>\", \"sql\": \"<SQL query>\" }\n");
         sb.append("Example: { \"connection\": \"prod\", \"sql\": \"SELECT id, name FROM users WHERE id = 42\" }\n");
-        sb.append("Available connections:\n");
-        for (DbConnectionInfo c : connections) {
-            sb.append("  - ").append(c.name)
-                    .append(" (").append(c.effectiveType()).append(")\n");
+
+        if (!connections.isEmpty()) {
+            sb.append("Available connections (source is where the entry comes from):\n");
+            for (DbConnectionInfo c : connections) {
+                sb.append("  - ").append(c.name)
+                        .append(" (").append(c.effectiveType()).append(")")
+                        .append(" [source=").append(c.source.isEmpty() ? "?" : c.source).append("]\n");
+            }
+            sb.append("Source legend:\n");
+            sb.append("  • config  — declared in config.json → \"db_connections\".\n");
+            sb.append("  • memory  — stored in long-term memory (category=db_connection); ")
+                    .append("survives proxy restarts.\n");
+            sb.append("  • runtime — added with `db: add ...` during this session only.\n");
         }
+
+        sb.append("\nIF YOU NEED A CONNECTION THAT IS NOT IN THE LIST:\n");
+        if (memoryWritable) {
+            sb.append("  You can create one PERMANENTLY (survives restarts) via the `remember_memory` tool:\n");
+            sb.append("    { \"key\": \"<name>\", \"category\": \"db_connection\",\n");
+            sb.append("      \"value\": \"jdbc:<url> user=<u> password=<p> [type=<t>]\" }\n");
+            sb.append("  Example:\n");
+            sb.append("    { \"key\": \"staging\", \"category\": \"db_connection\",\n");
+            sb.append("      \"value\": \"jdbc:postgresql://stg.local:5432/app user=app password=s3cr3t\" }\n");
+            sb.append("  After that you can immediately use `query_database` with connection=\"staging\".\n");
+        } else if (memoryReadable) {
+            sb.append("  You have READ-ONLY access to long-term memory ")
+                    .append("(`allow_llm_memory_write=false`).\n")
+                    .append("  You CANNOT store new connections yourself. Ask the human user to run:\n")
+                    .append("    memory: remember <name> db_connection = jdbc:<url> user=<u> password=<p>\n")
+                    .append("  Or, for a session-only connection:\n")
+                    .append("    db: add <name> <type> <url> user=<u> password=<p>\n");
+        } else {
+            sb.append("  You have NO access to long-term memory. Ask the human user to create the connection:\n")
+                    .append("    memory: remember <name> db_connection = jdbc:<url> user=<u> password=<p>\n")
+                    .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
+        }
+
         if (!cfg.allowLlmDbWrite) {
-            sb.append("You are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
+            sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
                     .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
         } else {
-            sb.append("Write queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
+            sb.append("\nWrite queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
         }
         sb.append("The result is returned to you as an `=== SQL START/END ===` block.")
                 .append(" Prefer emitting the tool call at the VERY BEGINNING of your response.");
@@ -132,7 +169,11 @@ public final class HermesPrompt {
      *   - "remember_memory" — пишет новую пару key→value (только если allow_llm_memory_write=true).
      *
      * Соответствующие инструменты объявляются в tools[] автоматически
-     * (см. OpenAIChatHandler.maybeInjectMemoryTools / AnthropicMessagesHandler.maybeInjectMemoryTools).
+     * (см. MemoryTools.maybeInject(tools, "openai") в OpenAIChatHandler
+     * и MemoryTools.maybeInject(tools, "anthropic") в AnthropicMessagesHandler).
+     *
+     * Упоминаем, что category="db_connection" автоматически регистрирует
+     * подключение — так LLM понимает связь между блоками DATABASES и MEMORY.
      */
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();
@@ -153,7 +194,9 @@ public final class HermesPrompt {
             sb.append("You also have a `remember_memory` tool:\n");
             sb.append("  { \"key\": \"<name>\", \"value\": \"<text>\", \"category\": \"<optional>\" }\n");
             sb.append("Use it to persist durable facts the user asked you to remember. ");
-            sb.append("For connection parameters prefer category=\"db_connection\", for reusable commands category=\"command\".\n");
+            sb.append("For connection parameters prefer category=\"db_connection\" — the value will be ");
+            sb.append("auto-registered in the database registry (see DATABASES block) and will survive ");
+            sb.append("proxy restarts. For reusable commands use category=\"command\".\n");
         } else {
             sb.append("Write to memory is DISABLED for you (`allow_llm_memory_write=false`). ")
                     .append("Only the user can add entries via `memory: remember ...`.\n");

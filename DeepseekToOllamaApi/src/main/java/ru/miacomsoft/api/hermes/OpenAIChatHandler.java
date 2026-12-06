@@ -12,6 +12,7 @@ import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.anthropic.AnthropicPrompt;
 import ru.miacomsoft.api.commands.CommandRouter;
 import ru.miacomsoft.api.db.DbRegistry;
+import ru.miacomsoft.api.memory.MemoryTools;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;
 
@@ -61,9 +62,10 @@ public final class OpenAIChatHandler {
 
         ResolvedModel model = resolveRequestedModel(req);
 
-        // Санитизация инструментов + авто-добавление "query_database" (если allow_llm_db).
+        // Санитизация инструментов + авто-добавление "query_database" и memory-tools.
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
         tools = maybeInjectDbTool(tools);
+        tools = MemoryTools.maybeInject(tools, "openai");
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);

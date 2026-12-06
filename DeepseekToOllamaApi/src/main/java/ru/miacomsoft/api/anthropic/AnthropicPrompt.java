@@ -98,15 +98,10 @@ public final class AnthropicPrompt {
 
     private AnthropicPrompt() {}
 
-    /** true, если system-промпт уже содержит [FETCH-PROTOCOL] — повторно не вставляем. */
     public static boolean alreadyInjected(String systemText) {
         return systemText != null && systemText.contains(FETCH_PROTOCOL_MARKER);
     }
 
-    /**
-     * Возвращает original + блок [FETCH-PROTOCOL], если allow_llm_fetch=true.
-     * Если original уже содержит маркер — возвращает original без изменений.
-     */
     public static String fetchProtocol(String original) {
         AppConfig cfg = AppConfig.current();
         String base = original == null ? "" : original.trim();
@@ -137,44 +132,87 @@ public final class AnthropicPrompt {
     }
 
     /**
-     * Блок DATABASES — перечисляет доступные именованные подключения и
-     * пример вызова через [FETCH] sql:<name> <query>.
-     * Пустая строка, если allow_llm_db=false или нет подключений.
+     * Блок DATABASES — перечисляет доступные именованные подключения
+     * (с указанием источника), объясняет, как создать новое подключение,
+     * если его ещё нет, и чем отличаются «постоянное» (memory) и «на сессию»
+     * (runtime) хранилища.
+     *
+     * Пустая строка, если allow_llm_db=false или нет подключений и нет
+     * возможности создать их через память.
      */
     private static String dbBlock() {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return "";
 
         List<DbConnectionInfo> connections = DbRegistry.list();
-        if (connections.isEmpty()) return "";
+        boolean memoryWritable = cfg.allowLlmMemory && cfg.allowLlmMemoryWrite
+                && MemoryService.enabled();
+        boolean memoryReadable = cfg.allowLlmMemory && MemoryService.enabled();
+
+        // Если нет ни подключений, ни возможности создать их через память —
+        // нет смысла вообще показывать блок.
+        if (connections.isEmpty() && !memoryWritable) return "";
 
         StringBuilder sb = new StringBuilder();
-        sb.append("\nDATABASES (read-only query access via [FETCH]):\n");
-        sb.append("You may run SQL against named database connections:\n");
-        sb.append("  [FETCH] sql:<connection-name> <SQL query>\n");
-        sb.append("Example: [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42\n");
-        sb.append("Available connections:\n");
-        for (DbConnectionInfo c : connections) {
-            sb.append("  - ").append(c.name)
-                    .append(" (").append(c.effectiveType()).append(")\n");
+        sb.append("\nDATABASES (query access via [FETCH] sql:<name> <query>):\n");
+
+        if (connections.isEmpty()) {
+            sb.append("Currently NO database connections are registered. ");
+        } else {
+            sb.append("You may run SQL against named database connections. ");
         }
+        sb.append("Example: [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42\n");
+
+        if (!connections.isEmpty()) {
+            sb.append("Available connections (source is where the entry comes from):\n");
+            for (DbConnectionInfo c : connections) {
+                sb.append("  - ").append(c.name)
+                        .append(" (").append(c.effectiveType()).append(")")
+                        .append(" [source=").append(c.source.isEmpty() ? "?" : c.source).append("]\n");
+            }
+            sb.append("Source legend:\n");
+            sb.append("  • config  — declared in config.json → \"db_connections\".\n");
+            sb.append("  • memory  — stored in long-term memory (category=db_connection); ")
+                    .append("survives proxy restarts.\n");
+            sb.append("  • runtime — added with `db: add ...` during this session only.\n");
+        }
+
+        // Как создать подключение, если нужного нет
+        sb.append("\nIF YOU NEED A CONNECTION THAT IS NOT IN THE LIST:\n");
+        if (memoryWritable) {
+            sb.append("  You have WRITE access to long-term memory (`allow_llm_memory_write=true`).\n");
+            sb.append("  Create it PERMANENTLY (survives restarts) with:\n");
+            sb.append("    [FETCH] remember:<name> db_connection = jdbc:<url> user=<u> password=<p> [type=<t>]\n");
+            sb.append("  Example:\n");
+            sb.append("    [FETCH] remember:staging db_connection = jdbc:postgresql://stg.local:5432/app user=app password=s3cr3t\n");
+            sb.append("  After that you can immediately query it with `[FETCH] sql:staging SELECT ...`.\n");
+        } else if (memoryReadable) {
+            sb.append("  You have READ-ONLY access to long-term memory ")
+                    .append("(`allow_llm_memory_write=false`).\n")
+                    .append("  You CANNOT store new connections yourself. Ask the human user to run:\n")
+                    .append("    memory: remember <name> db_connection = jdbc:<url> user=<u> password=<p>\n")
+                    .append("  Or, for a session-only connection:\n")
+                    .append("    db: add <name> <type> <url> user=<u> password=<p>\n");
+        } else {
+            sb.append("  You have NO access to long-term memory. Ask the human user to create the connection:\n")
+                    .append("    memory: remember <name> db_connection = jdbc:<url> user=<u> password=<p>\n")
+                    .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
+        }
+
         if (!cfg.allowLlmDbWrite) {
-            sb.append("You are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
+            sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
                     .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
         } else {
-            sb.append("Write queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
+            sb.append("\nWrite queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
         }
-        sb.append("Result is injected as an `=== SQL START/END ===` block with columns and rows.");
+        sb.append("Query result is injected as an `=== SQL START/END ===` block with columns and rows.");
         return sb.toString();
     }
 
     /**
-     * Блок LONG-TERM MEMORY — описывает директивы recall:
-     *   - exact: recall:key:<name>
-     *   - semantic: recall:search:<query>
-     *   - выгрузка результата в файл: recall:file:key:<name>, recall:file:search:<query>
-     *
-     * Пустая строка, если allow_llm_memory=false или MemoryService выключен.
+     * Блок LONG-TERM MEMORY — описывает директивы recall: и (если разрешено)
+     * remember:. Упоминаем, что через remember можно создавать и подключения
+     * к БД (category=db_connection) — тогда они восстановятся при старте.
      */
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();
@@ -197,6 +235,9 @@ public final class AnthropicPrompt {
             sb.append("  [FETCH] remember:<key> = <value>\n");
             sb.append("  [FETCH] remember:<key> <category> = <value>\n");
             sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\".\n");
+            sb.append("Category `db_connection` additionally auto-registers the value in the ");
+            sb.append("database registry (see DATABASES block above). Value format for that case: ");
+            sb.append("`jdbc:<url> user=<u> password=<p> [type=<oracle|postgresql|sqlite>]`.\n");
             sb.append("Writes are permitted by config (`allow_llm_memory_write=true`).\n");
         } else {
             sb.append("Write to memory is DISABLED for you (`allow_llm_memory_write=false`); ")

@@ -3,9 +3,11 @@ package ru.miacomsoft.api.db;
 /**
  * Описание одного именованного подключения к БД.
  * Загружается из config.json → "db_connections": [ {name, type, url, user, password}, ... ]
+ * либо из долговременной памяти (category="db_connection"),
  * либо добавляется в runtime через команду "db: add ...".
  *
  * Поле type необязательно: если пусто — тип определяется по URL.
+ * Поле source информационное: "config" | "memory" | "runtime" | "".
  */
 public final class DbConnectionInfo {
 
@@ -14,13 +16,19 @@ public final class DbConnectionInfo {
     public final String url;       // JDBC URL
     public final String user;      // может быть пустым
     public final String password;  // может быть пустым
+    public final String source;    // "config" | "memory" | "runtime" | ""
 
     public DbConnectionInfo(String name, String type, String url, String user, String password) {
+        this(name, type, url, user, password, "");
+    }
+
+    public DbConnectionInfo(String name, String type, String url, String user, String password, String source) {
         this.name = name == null ? "" : name.trim();
         this.type = type == null ? "" : type.trim().toLowerCase();
         this.url = url == null ? "" : url.trim();
         this.user = user == null ? "" : user;
         this.password = password == null ? "" : password;
+        this.source = source == null ? "" : source.trim();
     }
 
     public boolean isValid() {
@@ -42,6 +50,7 @@ public final class DbConnectionInfo {
     public String toString() {
         return "DbConnectionInfo{name='" + name + "', type='" + effectiveType()
                 + "', url='" + url + "', user='" + user + "', password="
-                + (password.isEmpty() ? "<none>" : "<set>") + '}';
+                + (password.isEmpty() ? "<none>" : "<set>")
+                + ", source='" + source + "'" + '}';
     }
 }

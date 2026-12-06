@@ -6,6 +6,7 @@ import ru.miacomsoft.api.commands.CommandExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -103,12 +104,27 @@ public final class LlmToolCall {
                         sb.append(arr.optString(i));
                     }
                     String arrStr = sb.toString();
-                    String lname = name.toLowerCase();
-                    if (lname.contains("exec") || lname.contains("command") || lname.contains("shell") || lname.contains("cmd")) {
+                    String lname = name.toLowerCase(Locale.ROOT);
+                    if (lname.contains("exec") || lname.contains("command")
+                            || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
-                    } else if (lname.contains("sql") || lname.contains("query") || lname.contains("db")) {
+                    } else if (lname.contains("sql") || lname.contains("query")
+                            || lname.contains("db")) {
                         if (arr.length() > 0) args.put("connection", arr.optString(0));
                         if (arr.length() > 1) args.put("sql", arr.optString(1));
+                    } else if (lname.contains("memory")) {
+                        // recall_memory / remember_memory с массивом args:
+                        //   ["key", "prod-db"]              → mode=key, query=prod-db
+                        //   ["search", "prod"]              → mode=search, query=prod
+                        //   ["prod-db", "jdbc:..."]         → remember_memory: key/value
+                        if (lname.contains("remember")) {
+                            if (arr.length() > 0) args.put("key", arr.optString(0));
+                            if (arr.length() > 1) args.put("value", arr.optString(1));
+                            if (arr.length() > 2) args.put("category", arr.optString(2));
+                        } else {
+                            if (arr.length() > 0) args.put("mode", arr.optString(0));
+                            if (arr.length() > 1) args.put("query", arr.optString(1));
+                        }
                     } else {
                         if (arr.length() > 0) args.put("path", arr.optString(0));
                     }
@@ -122,6 +138,11 @@ public final class LlmToolCall {
                     if (obj.has("connection")) args.put("connection", obj.optString("connection"));
                     if (obj.has("sql")) args.put("sql", obj.optString("sql"));
                     if (obj.has("db")) args.put("db", obj.optString("db"));
+                    // memory-specific top-level fields (для текстовых tool-call'ов)
+                    if (obj.has("mode")) args.put("mode", obj.optString("mode"));
+                    if (obj.has("key")) args.put("key", obj.optString("key"));
+                    if (obj.has("value")) args.put("value", obj.optString("value"));
+                    if (obj.has("category")) args.put("category", obj.optString("category"));
                 }
 
                 list.add(new LlmToolCall(name, args));
@@ -133,15 +154,18 @@ public final class LlmToolCall {
     //  Маппинг в наши внутренние директивы
     // ============================================================
     public String toDirective() {
-        String lname = name == null ? "" : name.toLowerCase().trim();
+        String lname = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
         boolean isWin = CommandExecutor.isWindows();
 
-        String path = args.optString("path", args.optString("target", args.optString("directory", "."))).trim();
+        String path = args.optString("path",
+                args.optString("target",
+                        args.optString("directory", "."))).trim();
         if (isWin) {
             path = path.replace("\\\\\\\\", "\\").replace("\\\\", "\\");
         }
 
-        if (lname.equals("list_directory") || lname.equals("list_dir") || lname.equals("ls") || lname.equals("dir")) {
+        if (lname.equals("list_directory") || lname.equals("list_dir")
+                || lname.equals("ls") || lname.equals("dir")) {
             if (path.isEmpty()) path = ".";
             return "exec:" + (isWin ? "dir " : "ls -la ") + path;
         }
@@ -151,20 +175,27 @@ public final class LlmToolCall {
             return "exec:" + (isWin ? "dir " : "ls ") + path;
         }
 
-        if (lname.equals("read_file") || lname.equals("read") || lname.equals("cat") || lname.equals("view_file")) {
+        if (lname.equals("read_file") || lname.equals("read")
+                || lname.equals("cat") || lname.equals("view_file")) {
             if (path.isEmpty()) return null;
             return "show:" + path;
         }
 
-        if (lname.equals("search_files") || lname.equals("grep") || lname.equals("find_in_files") || lname.equals("search")) {
-            String p = args.optString("pattern", args.optString("query", args.optString("text", ""))).trim();
+        if (lname.equals("search_files") || lname.equals("grep")
+                || lname.equals("find_in_files") || lname.equals("search")) {
+            String p = args.optString("pattern",
+                    args.optString("query",
+                            args.optString("text", ""))).trim();
             if (p.isEmpty()) return null;
             if (path.isEmpty()) path = ".";
             return "grep:" + p + " in " + path;
         }
 
-        if (lname.equals("execute_command") || lname.equals("exec") || lname.equals("run_command") || lname.equals("shell") || lname.equals("cmd")) {
-            String cmd = args.optString("command", args.optString("cmd", "")).trim();
+        if (lname.equals("execute_command") || lname.equals("exec")
+                || lname.equals("run_command") || lname.equals("shell")
+                || lname.equals("cmd")) {
+            String cmd = args.optString("command",
+                    args.optString("cmd", "")).trim();
             if (cmd.isEmpty()) return null;
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
@@ -189,6 +220,36 @@ public final class LlmToolCall {
                             args.optString("statement", ""))).trim();
             if (conn.isEmpty() || sql.isEmpty()) return null;
             return "sql:" + conn + " " + sql;
+        }
+
+        // recall_memory: { mode: "key"|"search", query: "..." }
+        //   → recall:key:<query> / recall:search:<query>
+        if (lname.equals("recall_memory") || lname.equals("memory_recall")
+                || lname.equals("recall")) {
+            String mode = args.optString("mode", "search").toLowerCase(Locale.ROOT).trim();
+            String query = args.optString("query",
+                    args.optString("key",
+                            args.optString("q", ""))).trim();
+            if (query.isEmpty()) return null;
+            if ("key".equals(mode)) return "recall:key:" + query;
+            return "recall:search:" + query;
+        }
+
+        // remember_memory: { key, value, category? }
+        //   → remember:<key> [<category>] = <value>
+        if (lname.equals("remember_memory") || lname.equals("memory_remember")
+                || lname.equals("remember")) {
+            String key = args.optString("key", args.optString("k", "")).trim();
+            String value = args.optString("value",
+                    args.optString("v",
+                            args.optString("content", ""))).trim();
+            String category = args.optString("category",
+                    args.optString("cat", "")).trim();
+            if (key.isEmpty() || value.isEmpty()) return null;
+            if (category.isEmpty() || "text".equalsIgnoreCase(category)) {
+                return "remember:" + key + " = " + value;
+            }
+            return "remember:" + key + " " + category + " = " + value;
         }
 
         return null;

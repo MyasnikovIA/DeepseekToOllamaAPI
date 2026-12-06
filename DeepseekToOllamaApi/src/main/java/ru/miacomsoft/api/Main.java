@@ -33,6 +33,12 @@ public class Main {
         // Инициализируем долговременную память (SQLite + embeddings)
         MemoryService.init();
 
+        // Накатываем поверх конфига все db_connection, хранящиеся в памяти.
+        // Записи из памяти перекрывают одноимённые из config.json.
+        // Благодаря этому пользователь может держать подключения ТОЛЬКО
+        // в долговременной памяти — они переживают рестарт процесса.
+        int rehydrated = MemoryService.rehydrateDbConnections();
+
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
         Log.info(LogSubsystem.SERVER, "config: " + cfg);
         Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
@@ -42,7 +48,8 @@ public class Main {
                 : cfg.apiKeys.size() + " key(s)"));
         Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
                 ? "<none>"
-                : DbRegistry.size() + " -> " + DbRegistry.list().stream().map(c -> c.name).toList()));
+                : DbRegistry.size() + " -> " + DbRegistry.summaryWithSources()
+                + (rehydrated > 0 ? " (+" + rehydrated + " from memory)" : "")));
         Log.info(LogSubsystem.SERVER, "memory: " + (MemoryService.enabled()
                 ? "enabled (entries=" + MemoryService.count()
                 + ", embedding_model=" + MemoryService.getEmbeddingModel() + ")"

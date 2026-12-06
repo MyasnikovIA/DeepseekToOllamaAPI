@@ -35,6 +35,12 @@ import java.util.Locale;
  *   query_database {connection:"prod-db", sql:"SELECT ..."}
  *   [FETCH] sql:prod-db SELECT ...
  *
+ * При старте прокси вызывает rehydrateDbConnections(): все записи
+ * category="db_connection" переносятся в DbRegistry (source="memory"),
+ * перекрывая одноимённые из config.json. Благодаря этому пользователь
+ * может держать подключения ИСКЛЮЧИТЕЛЬНО в долговременной памяти —
+ * они переживают рестарт процесса.
+ *
  * При forget/clear подключения, пришедшие из памяти, снимаются с регистрации.
  */
 public final class MemoryService {
@@ -138,7 +144,7 @@ public final class MemoryService {
 
             boolean dbRegistered = false;
             if ("db_connection".equalsIgnoreCase(e.category)) {
-                dbRegistered = autoRegisterDbConnection(key, value);
+                dbRegistered = autoRegisterDbConnection(key, value, "memory");
             }
 
             return Result.ok(saved, dbRegistered);
@@ -181,8 +187,14 @@ public final class MemoryService {
         boolean ok = store.delete(key.trim());
 
         if (ok && e != null && "db_connection".equalsIgnoreCase(e.category)) {
-            if (DbRegistry.remove(e.key) != null) {
-                Log.info(LogSubsystem.RUNTIME, "auto-unregistered db connection: name='" + e.key + "'");
+            DbConnectionInfo reg = DbRegistry.get(e.key);
+            // Удаляем из реестра только если оно пришло из памяти —
+            // иначе можно случайно снести config-запись, когда пользователь
+            // просто забыл memory-дубликат.
+            if (reg != null && "memory".equals(reg.source)) {
+                DbRegistry.remove(e.key);
+                Log.info(LogSubsystem.RUNTIME,
+                        "auto-unregistered db connection: name='" + e.key + "' (source=memory)");
             }
         }
         return ok;
@@ -195,7 +207,10 @@ public final class MemoryService {
         int autoUnregistered = 0;
         for (MemoryEntry e : all) {
             if ("db_connection".equalsIgnoreCase(e.category)) {
-                if (DbRegistry.remove(e.key) != null) autoUnregistered++;
+                DbConnectionInfo reg = DbRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source) && DbRegistry.remove(e.key) != null) {
+                    autoUnregistered++;
+                }
             }
         }
         int n = store.deleteAll();
@@ -219,6 +234,46 @@ public final class MemoryService {
     public static synchronized int count() {
         if (!enabled()) return 0;
         return store.count();
+    }
+
+    // ============================================================
+    //  Восстановление db_connections из памяти при старте
+    // ============================================================
+
+    /**
+     * Проходит по всем записям category="db_connection" в SQLite и регистрирует
+     * их в DbRegistry с source="memory". Перекрывает одноимённые из config.json
+     * (source="config") — так пользователь может «переопределить» конфиг из памяти.
+     *
+     * Вызывается из Main ПОСЛЕ DbRegistry.loadFromJson(cfg.dbConnections)
+     * и MemoryService.init().
+     *
+     * @return количество успешно восстановленных подключений.
+     */
+    public static synchronized int rehydrateDbConnections() {
+        if (!enabled()) {
+            Log.info(LogSubsystem.RUNTIME,
+                    "rehydrateDbConnections: memory disabled — skipped");
+            return 0;
+        }
+        List<MemoryEntry> entries = store.listByCategory("db_connection");
+        if (entries.isEmpty()) {
+            Log.info(LogSubsystem.RUNTIME,
+                    "rehydrateDbConnections: no db_connection entries in memory");
+            return 0;
+        }
+
+        int ok = 0;
+        int failed = 0;
+        for (MemoryEntry e : entries) {
+            boolean registered = autoRegisterDbConnection(e.key, e.value, "memory");
+            if (registered) ok++;
+            else failed++;
+        }
+        Log.info(LogSubsystem.RUNTIME, "rehydrateDbConnections: registered=" + ok
+                + (failed > 0 ? ", failed=" + failed : "")
+                + ", total in registry: " + DbRegistry.summaryWithSources());
+        return ok;
     }
 
     // ============================================================
@@ -261,7 +316,7 @@ public final class MemoryService {
     }
 
     // ============================================================
-    //  Автор-регистрация db_connection в DbRegistry
+    //  Авто-регистрация db_connection в DbRegistry
     // ============================================================
 
     /**
@@ -269,9 +324,10 @@ public final class MemoryService {
      * Если url не начинается с jdbc:, ищем токен jdbc: где-то в value.
      * type/effectiveType определяются по URL, если не указано.
      *
+     * @param source "memory" при вызове из remember()/rehydrate(), иное — не используется.
      * @return true, если подключение было успешно зарегистрировано.
      */
-    private static boolean autoRegisterDbConnection(String key, String value) {
+    private static boolean autoRegisterDbConnection(String key, String value, String source) {
         if (key == null || key.isBlank() || value == null || value.isBlank()) return false;
 
         List<String> tokens = tokenize(value);
@@ -315,7 +371,9 @@ public final class MemoryService {
             }
         }
 
-        DbConnectionInfo info = new DbConnectionInfo(key, type, url, user, password);
+        DbConnectionInfo info = new DbConnectionInfo(
+                key, type, url, user, password,
+                source == null ? "memory" : source);
         if (!info.isValid()) {
             Log.warn(LogSubsystem.RUNTIME,
                     "auto-register db_connection skipped: invalid info for key='" + key + "'");

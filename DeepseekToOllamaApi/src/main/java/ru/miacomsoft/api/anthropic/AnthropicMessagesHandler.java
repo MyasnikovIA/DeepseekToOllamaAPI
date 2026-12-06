@@ -14,6 +14,7 @@ import ru.miacomsoft.api.commands.CommandRouter;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesPrompt;
 import ru.miacomsoft.api.memory.MemoryService;
+import ru.miacomsoft.api.memory.MemoryTools;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;
 import ru.miacomsoft.api.utils.UrlFetcher;
@@ -79,7 +80,7 @@ public final class AnthropicMessagesHandler {
 
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
         tools = maybeInjectDbTool(tools);
-        tools = maybeInjectMemoryTools(tools);
+        tools = MemoryTools.maybeInject(tools, "anthropic");
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
@@ -294,124 +295,6 @@ public final class AnthropicMessagesHandler {
 
         Log.info(LogSubsystem.MSG, "auto-injected tool: query_database (anthropic)");
         return result;
-    }
-
-    /**
-     * Симметрично OpenAIChatHandler: добавляет recall_memory (и optionally
-     * remember_memory) в tools[], если allow_llm_memory=true, MemoryService активен
-     * и клиент уже в tool-режиме.
-     */
-    private static JSONArray maybeInjectMemoryTools(JSONArray tools) {
-        AppConfig cfg = AppConfig.current();
-        if (!cfg.allowLlmMemory) return tools;
-        if (!MemoryService.enabled()) return tools;
-        if (tools == null || tools.length() == 0) return tools;
-
-        boolean hasRecall = false;
-        boolean hasRemember = false;
-        for (int i = 0; i < tools.length(); i++) {
-            JSONObject t = tools.optJSONObject(i);
-            if (t == null) continue;
-            JSONObject fn = t.optJSONObject("function");
-            if (fn == null) continue;
-            String name = fn.optString("name", "");
-            if ("recall_memory".equals(name)) hasRecall = true;
-            if ("remember_memory".equals(name)) hasRemember = true;
-        }
-
-        JSONArray result = new JSONArray();
-        for (int i = 0; i < tools.length(); i++) result.put(tools.get(i));
-
-        if (!hasRecall) {
-            result.put(buildRecallMemoryTool());
-            Log.info(LogSubsystem.MSG, "auto-injected tool: recall_memory (anthropic)");
-        }
-        if (!hasRemember && cfg.allowLlmMemoryWrite) {
-            result.put(buildRememberMemoryTool());
-            Log.info(LogSubsystem.MSG, "auto-injected tool: remember_memory (anthropic)");
-        }
-        return result;
-    }
-
-    private static JSONObject buildRecallMemoryTool() {
-        JSONObject tool = new JSONObject();
-        tool.put("type", "function");
-
-        JSONObject fn = new JSONObject();
-        fn.put("name", "recall_memory");
-        fn.put("description",
-                "Retrieve entries from long-term memory (SQLite + embeddings). "
-                        + "Use mode=\"key\" for exact key lookup, mode=\"search\" for semantic search.");
-
-        JSONObject params = new JSONObject();
-        params.put("type", "object");
-
-        JSONObject props = new JSONObject();
-        JSONObject mode = new JSONObject();
-        mode.put("type", "string");
-        JSONArray modeEnum = new JSONArray();
-        modeEnum.put("key");
-        modeEnum.put("search");
-        mode.put("enum", modeEnum);
-        mode.put("description", "key — exact match on key; search — semantic top-K search");
-        props.put("mode", mode);
-
-        JSONObject query = new JSONObject();
-        query.put("type", "string");
-        query.put("description", "Key name (mode=key) or free-text query (mode=search)");
-        props.put("query", query);
-
-        params.put("properties", props);
-
-        JSONArray required = new JSONArray();
-        required.put("mode");
-        required.put("query");
-        params.put("required", required);
-
-        fn.put("parameters", params);
-        tool.put("function", fn);
-        return tool;
-    }
-
-    private static JSONObject buildRememberMemoryTool() {
-        JSONObject tool = new JSONObject();
-        tool.put("type", "function");
-
-        JSONObject fn = new JSONObject();
-        fn.put("name", "remember_memory");
-        fn.put("description",
-                "Persist a key→value entry in long-term memory. "
-                        + "Categories: \"text\" (default), \"command\", \"db_connection\", …");
-
-        JSONObject params = new JSONObject();
-        params.put("type", "object");
-
-        JSONObject props = new JSONObject();
-        JSONObject key = new JSONObject();
-        key.put("type", "string");
-        key.put("description", "Unique key");
-        props.put("key", key);
-
-        JSONObject value = new JSONObject();
-        value.put("type", "string");
-        value.put("description", "Value to store");
-        props.put("value", value);
-
-        JSONObject category = new JSONObject();
-        category.put("type", "string");
-        category.put("description", "Optional category tag");
-        props.put("category", category);
-
-        params.put("properties", props);
-
-        JSONArray required = new JSONArray();
-        required.put("key");
-        required.put("value");
-        params.put("required", required);
-
-        fn.put("parameters", params);
-        tool.put("function", fn);
-        return tool;
     }
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {
@@ -930,3 +813,4 @@ public final class AnthropicMessagesHandler {
         return inlineExt.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
 }
+

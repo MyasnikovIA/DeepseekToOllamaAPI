@@ -17,7 +17,6 @@
   "max_fetch_iterations": 3,
   "max_file_storage_mb": 256,
   "db_connections": [],
-  
   "inline_extensions": [
     "bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
     , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
