@@ -25,7 +25,8 @@ public final class CommandRouter {
             new MacroCommand(),
             new LogCommand(),
             new DbCommand(),
-            new DdlCommand(),        // <--- НОВАЯ КОМАНДА ЗДЕСЬ
+            new DdlCommand(),        // <--- Из предыдущих шагов
+            new FrmCommand(),        // <--- НОВАЯ КОМАНДА ЗДЕСЬ
             new EmbedCommand(),
             new MemoryCommand()
     );
