@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 public final class AppConfig {
 
     public static final int    DEFAULT_PORT       = 8082;
-    public static final String DEFAULT_OLLAMA_URL = "http://192.168.15.126:11434";
+    public static final String DEFAULT_OLLAMA_URL = "http://192.168.131.221:11434";
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
     public static final boolean DEFAULT_THINK     = true;
@@ -47,7 +47,7 @@ public final class AppConfig {
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
             "cs", "php", "swift", "scala", "sh", "bash", "zsh",
-            "txt", "md", "markdown", "csv", "tsv", "log",
+            "txt", "md", "markdown", "csv", "tsv", "log", "smali",
             "json", "xml", "yaml", "yml", "ini", "toml", "conf", "frm", "dfrm", "mod",
             "html", "htm", "css", "scss", "less", "sql", "properties"
     );

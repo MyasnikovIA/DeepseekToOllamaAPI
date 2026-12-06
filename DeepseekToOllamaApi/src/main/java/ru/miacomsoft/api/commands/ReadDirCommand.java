@@ -17,34 +17,8 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге
+ * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге (рекурсивно)
  * и добавить их содержимое (с метаданными) в контекст чата.
- *
- * Пути (как у ReadCommand):
- *   readdir:                     — текущий рабочий каталог (см. cd:)
- *   readdir:c:\games\            — абсолютный путь
- *   readdir:@../shared           — относительно последнего прочитанного файла
- *   readdir:"dir with spaces"    — путь с пробелами
- *
- * Формат блока:
- *   === DIRECTORY START: /abs/dir (N files) ===
- *   note: relative references inside each file resolve against that file's "dir".
- *         Use `read:@<relative-path>` to load them.
- *
- *   === FILE START: /abs/dir/A.java ===
- *   dir: /abs/dir
- *   ...
- *   --- content ---
- *   <content>
- *   === FILE END: /abs/dir/A.java ===
- *
- *   === FILE START: /abs/dir/B.txt ===
- *   ...
- *   === FILE END: /abs/dir/B.txt ===
- *
- *   === DIRECTORY END: /abs/dir ===
- *
- * Follow-up запрос — со второй строки.
  */
 public class ReadDirCommand implements ContextExpander {
 
@@ -58,7 +32,22 @@ public class ReadDirCommand implements ContextExpander {
     }
 
     @Override
+    public boolean visibleToUser() {
+        return true;
+    }
+
+    @Override
     public String expand(String input) throws IOException {
+        return runAndBuild(input, null);
+    }
+
+    @Override
+    public String expandAndDisplay(String input, CommandExecutor.OutputCallback sink) throws IOException {
+        if (sink == null) return expand(input);
+        return runAndBuild(input, sink);
+    }
+
+    private String runAndBuild(String input, CommandExecutor.OutputCallback sink) throws IOException {
         String raw = input.substring(8).trim();
 
         int nl = raw.indexOf('\n');
@@ -83,27 +72,42 @@ public class ReadDirCommand implements ContextExpander {
         boolean allowAll = inlineExt != null && inlineExt.contains("*");
 
         List<Path> files = new ArrayList<>();
-        try (Stream<Path> stream = Files.walk(dir, 1)) {
+        try (Stream<Path> stream = Files.walk(dir)) {
             stream.filter(Files::isRegularFile)
                     .filter(p -> allowAll || isInlineExt(p.getFileName().toString(), inlineExt))
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)))
+                    .sorted(Comparator.comparing(p -> p.toString().toLowerCase(Locale.ROOT)))
                     .forEach(files::add);
         }
 
         if (files.isEmpty()) {
-            throw new IOException("no text files in " + dir);
+            throw new IOException("no text files in " + dir + " (recursively)");
         }
         if (files.size() > MAX_FILES) {
-            throw new IOException("too many files in directory: " + files.size()
-                    + " (max " + MAX_FILES + ")");
+            throw new IOException("too many files in directory tree: " + files.size()
+                    + " (max " + MAX_FILES + "). Please specify a narrower folder.");
         }
 
-        // Каталог последнего прочитанного файла — этот каталог.
         RuntimeState.setLastReadDirectory(dir.toString());
+
+        // Выводим список загруженных файлов в чат (если есть sink)
+        if (sink != null) {
+            sink.onOutput("📁 **Loaded files from** `" + dir + "` *(recursive)*:\n");
+            long totalSize = 0;
+
+            for (Path f : files) {
+                String relPath = dir.relativize(f).toString().replace('\\', '/');
+                long sz = safeSize(f);
+                totalSize += sz;
+                sink.onOutput("- `" + relPath + "` (" + formatSize(sz) + ")\n");
+            }
+
+            // Сводная информация в конце
+            sink.onOutput("\n📊 **Total:** " + files.size() + " file(s), " + formatSize(totalSize) + "\n\n");
+        }
 
         StringBuilder sb = new StringBuilder();
         sb.append("=== DIRECTORY START: ").append(dir)
-                .append(" (").append(files.size()).append(" files) ===\n");
+                .append(" (").append(files.size()).append(" files, recursive) ===\n");
         sb.append("note: relative references inside each file resolve against that file's \"dir\". ")
                 .append("Use `read:@<relative-path>` to load them ")
                 .append("(e.g. `read:@../shared/util.h`).\n\n");
@@ -113,6 +117,7 @@ public class ReadDirCommand implements ContextExpander {
             String name = f.getFileName().toString();
             Path parent = f.getParent();
             String fileDir = parent == null ? dir.toString() : parent.toString();
+            String relPath = dir.relativize(f).toString().replace('\\', '/');
 
             long size;
             try {
@@ -133,10 +138,12 @@ public class ReadDirCommand implements ContextExpander {
                 mtime = null;
             }
 
-            // Метаданные — всегда.
             sb.append("=== FILE START: ").append(f).append(" ===\n");
             sb.append("dir: ").append(fileDir).append("\n");
             sb.append("file: ").append(name).append("\n");
+            if (!name.equals(relPath)) {
+                sb.append("relative_path: ").append(relPath).append("\n");
+            }
             sb.append("size: ").append(size).append(" bytes\n");
 
             if (size > MAX_PER_FILE_BYTES) {
@@ -188,10 +195,22 @@ public class ReadDirCommand implements ContextExpander {
 
     @Override
     public String getDescription() {
-        return "Read all text files in a directory (up to 100 files, 512 KB each, 2 MB total) "
-                + "and inject them into the chat context. Each file block shows `dir:` so "
-                + "relative references inside the file can be followed with `read:@<path>`. "
+        return "Read all text files in a directory RECURSIVELY (up to 100 files, 512 KB each, 2 MB total) "
+                + "and inject them into the chat context. Shows the list of loaded files and total size in the chat. "
                 + "Empty path = current working directory (see `cd:`).";
+    }
+
+    private static long safeSize(Path f) {
+        try { return Files.size(f); } catch (IOException e) { return -1L; }
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes <= 0) return "0 B";
+        double kb = bytes / 1024.0;
+        if (kb < 1.0) return bytes + " B";
+        double mb = kb / 1024.0;
+        if (mb < 1.0) return String.format(Locale.ROOT, "%.1f KB", kb);
+        return String.format(Locale.ROOT, "%.2f MB", mb);
     }
 
     private static boolean isInlineExt(String name, Set<String> exts) {

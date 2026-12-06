@@ -89,7 +89,7 @@ public final class AnthropicPrompt {
                 "   does NOT see the content directly — only a short progress line):",
                 "",
                 "     [FETCH] read:<path>            — load a single text file",
-                "     [FETCH] readdir:<path>         — load all text files in a directory",
+                "     [FETCH] readdir:<path>         — load all text files in a directory (RECURSIVELY)",
                 "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)",
                 "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection",
                 "     [FETCH] recall:key:<name>      — read an entry from long-term memory",

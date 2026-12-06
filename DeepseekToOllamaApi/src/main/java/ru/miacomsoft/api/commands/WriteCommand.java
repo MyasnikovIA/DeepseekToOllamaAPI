@@ -14,14 +14,6 @@ import java.util.Locale;
 
 /**
  * Экспандер "write:<path>" — создаёт или перезаписывает файл.
- *
- * Формат ввода:
- * write:<path> \n <content>
- *
- * Путь разрешается через DirectoryRegistry (поддерживает @name/ и workspaceDir).
- * Если родительские каталоги не существуют, они создаются.
- *
- * Перед сохранением контент проходит через CodeFormatter (форматирование XML/PL/SQL).
  */
 public class WriteCommand implements ContextExpander {
 
@@ -59,7 +51,6 @@ public class WriteCommand implements ContextExpander {
             content = "";
         }
 
-        // Очистка пути от кавычек
         if (pathStr.length() >= 2 && pathStr.startsWith("\"") && pathStr.endsWith("\"")) {
             pathStr = pathStr.substring(1, pathStr.length() - 1);
         }
@@ -69,9 +60,9 @@ public class WriteCommand implements ContextExpander {
         }
 
         // --- ПРИМЕНЕНИЕ ФОРМАТТЕРА ---
-        // Если контент содержит XML или PL/SQL, форматируем его
         String originalLen = String.valueOf(content.length());
-        content = CodeFormatter.format(content);
+        // Передаем pathStr, чтобы CodeFormatter понял, что это .frm файл
+        content = CodeFormatter.format(content, pathStr);
         Log.info(LogSubsystem.CMD, "WriteCommand: formatted content, length " + originalLen + " -> " + content.length());
 
         Path target;
@@ -81,13 +72,11 @@ public class WriteCommand implements ContextExpander {
             throw new IOException("cannot resolve path: " + e.getMessage());
         }
 
-        // Создаём подкаталоги
         Path parent = target.getParent();
         if (parent != null && !Files.exists(parent)) {
             Files.createDirectories(parent);
         }
 
-        // Записываем файл
         Files.writeString(target, content, StandardCharsets.UTF_8);
 
         return "✅ Файл успешно сохранён: `" + target + "` (" + content.length() + " символов)";

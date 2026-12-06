@@ -7,21 +7,12 @@ import java.util.regex.Pattern;
 
 /**
  * Консервативная постобработка кода LLM.
- *
- * Порядок применения:
- *   0. reindentXml       — переиндексация XML-структуры вне CDATA.
- *   1. addMissingCdata   — оборачивает код в <![CDATA[ … ]]>; дочерние Var-теги
- *                          остаются снаружи.
- *   2. formatJsInCdata   — применяет JS-правила к содержимому
- *                          <component cmptype="Script"> и <cmpScript>.
- *   3. formatXmlTags     — выравнивает атрибуты Var-тегов по колонкам.
- *   4. fixPlSqlCalls     — разбивает многострочные вызовы PL/SQL по `=>`.
+ * Строгое соблюдение BARS CODESTYLE для JS и Select.md для SQL.
  */
 public final class CodeFormatter {
 
     private static final Pattern FUNC_CALL_PATTERN = Pattern.compile(
-            "^(\\s*)([A-Z][A-Z0-9_]*\\.[A-Z][A-Z0-9_]*)\\(([^\\n)]*=>[^\\n)]*)\\);?\\s*$"
-    );
+            "^(\\s*)([A-Z][A-Z0-9_]*\\.[A-Z][A-Z0-9_]*)\\(([^\\n)]*=>[^\\n)]*)\\);?\\s*$");
 
     private static final Pattern ACTION_VAR_START = Pattern.compile(
             "<(?:cmpActionVar\\b|component\\b[^>]*\\bcmptype\\s*=\\s*['\"]ActionVar['\"])",
@@ -35,20 +26,24 @@ public final class CodeFormatter {
             "<component\\b[^>]*\\bcmptype\\s*=\\s*['\"](?:ActionVar|DataSetVar)['\"]",
             Pattern.CASE_INSENSITIVE);
 
-    /** <component cmptype="Script"> … <![CDATA[ … ]]> … </component> */
     private static final Pattern SCRIPT_COMPONENT_PATTERN = Pattern.compile(
             "(<component\\b[^>]*\\bcmptype\\s*=\\s*['\"]Script['\"][^>]*>)"
-                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>\\s*</component>)",
+                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>)",
             Pattern.CASE_INSENSITIVE);
 
-    /** <cmpScript> … <![CDATA[ … ]]> … </cmpScript> */
     private static final Pattern CMP_SCRIPT_PATTERN = Pattern.compile(
-            "(<cmpScript\\b[^>]*>)"
-                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>\\s*</cmpScript>)",
+            "(<cmpScript\\b[^>]*>)(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>)",
             Pattern.CASE_INSENSITIVE);
 
-    private static final Pattern IF_NO_BRACE_PATTERN = Pattern.compile(
-            "(?m)^([ \\t]*)if\\s*\\((.+)\\)[ \\t]*(?!\\{)([^{;\\n]+);[ \\t]*$");
+    private static final Pattern SQL_ACTION_COMPONENT = Pattern.compile(
+            "(<component\\b[^>]*\\bcmptype\\s*=\\s*['\"](?:Action|DataSet)['\"][^>]*>)"
+                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>)",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern SQL_CMP_ACTION = Pattern.compile(
+            "(<(?:cmpAction|cmpDataSet)\\b[^>]*>)"
+                    + "(\\s*<!\\[CDATA\\[)([\\s\\S]*?)(\\]\\]>)",
+            Pattern.CASE_INSENSITIVE);
 
     private static final Pattern FORM_FUNC_ASSIGN = Pattern.compile(
             "\\bForm\\.\\w+\\s*=\\s*function\\s*\\([^)]*\\)\\s*\\{");
@@ -56,34 +51,38 @@ public final class CodeFormatter {
     private CodeFormatter() {}
 
     public static String format(String text) {
+        return format(text, null);
+    }
+
+    public static String format(String text, String fileName) {
         if (text == null || text.isEmpty()) return text;
-        String result = text;
-        result = reindentXml(result);
-        result = addMissingCdata(result);
-        result = formatJsInCdata(result);
-        result = formatXmlTags(result);
-        result = fixPlSqlCalls(result);
-        return result;
+
+        // Определяем, является ли файл FRM
+        boolean isFrm = fileName != null && fileName.toLowerCase().endsWith(".frm");
+
+        String r = text;
+        r = reindentXml(r);
+        r = addMissingCdata(r);
+        r = formatJsInCdata(r);
+        r = formatSqlInCdata(r);
+        r = formatXmlTags(r, isFrm);
+        r = fixPlSqlCalls(r);
+        return r;
     }
 
     // ============================================================
-    //  0. REINDENT XML STRUCTURE
+    //  0. REINDENT XML
     // ============================================================
     private static String reindentXml(String text) {
         String[] lines = text.split("\r?\n", -1);
         StringBuilder out = new StringBuilder();
         int depth = 0;
         boolean inCdata = false;
-
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             String trimmed = line.strip();
             boolean last = (i == lines.length - 1);
-
-            if (trimmed.isEmpty()) {
-                if (!last) out.append("\n");
-                continue;
-            }
+            if (trimmed.isEmpty()) { if (!last) out.append("\n"); continue; }
             if (inCdata) {
                 if (trimmed.startsWith("]]>")) {
                     inCdata = false;
@@ -91,9 +90,7 @@ public final class CodeFormatter {
                     if (!last) out.append("\n");
                     continue;
                 }
-                out.append(line);
-                if (!last) out.append("\n");
-                continue;
+                out.append(line); if (!last) out.append("\n"); continue;
             }
             if (trimmed.startsWith("<![CDATA[")) {
                 out.append(" ".repeat(depth * 4)).append(trimmed);
@@ -102,19 +99,15 @@ public final class CodeFormatter {
                 continue;
             }
             if (trimmed.startsWith("<")) {
-                boolean closing     = trimmed.startsWith("</");
-                boolean selfClosing = trimmed.endsWith("/>")
-                        || trimmed.endsWith("-->")
-                        || trimmed.startsWith("<!--")
-                        || trimmed.startsWith("<?");
-
+                boolean closing = trimmed.startsWith("</");
+                boolean self = trimmed.endsWith("/>") || trimmed.endsWith("-->")
+                        || trimmed.startsWith("<!--") || trimmed.startsWith("<?");
                 if (closing) depth = Math.max(0, depth - 1);
                 out.append(" ".repeat(depth * 4)).append(trimmed);
                 if (!last) out.append("\n");
-                if (!closing && !selfClosing && hasUnclosedOpenTag(trimmed)) depth++;
+                if (!closing && !self && hasUnclosedOpenTag(trimmed)) depth++;
             } else {
-                out.append(line);
-                if (!last) out.append("\n");
+                out.append(line); if (!last) out.append("\n");
             }
         }
         return out.toString();
@@ -122,30 +115,25 @@ public final class CodeFormatter {
 
     private static boolean hasUnclosedOpenTag(String line) {
         int lt = line.indexOf('<');
-        if (lt < 0) return false;
-        if (lt + 1 >= line.length()) return false;
+        if (lt < 0 || lt + 1 >= line.length()) return false;
         if (line.charAt(lt + 1) == '/') return false;
         if (line.startsWith("<!--", lt)) return false;
-
-        int nameStart = lt + 1;
-        int nameEnd = nameStart;
-        while (nameEnd < line.length()) {
-            char c = line.charAt(nameEnd);
+        int s = lt + 1, e = s;
+        while (e < line.length()) {
+            char c = line.charAt(e);
             if (Character.isWhitespace(c) || c == '>' || c == '/') break;
-            nameEnd++;
+            e++;
         }
-        if (nameEnd == nameStart) return false;
-        String tagName = line.substring(nameStart, nameEnd);
-
-        int gt = line.indexOf('>', nameEnd);
+        if (e == s) return false;
+        String tn = line.substring(s, e);
+        int gt = line.indexOf('>', e);
         if (gt < 0) return true;
         if (gt > 0 && line.charAt(gt - 1) == '/') return false;
-
-        return !line.contains("</" + tagName);
+        return !line.contains("</" + tn);
     }
 
     // ============================================================
-    //  1. ДОБАВЛЕНИЕ CDATA
+    //  1. ADD CDATA
     // ============================================================
     private static String addMissingCdata(String text) {
         text = addCdataForTag(text, "cmpAction",  ACTION_VAR_START);
@@ -157,47 +145,40 @@ public final class CodeFormatter {
         return text;
     }
 
-    private static String addCdataForTag(String text, String tagName, Pattern varTagPattern) {
-        Pattern p = Pattern.compile(
-                "(<" + tagName + "\\b[^>]*>)([\\s\\S]*?)(</" + tagName + ">)",
+    private static String addCdataForTag(String text, String tag, Pattern vp) {
+        Pattern p = Pattern.compile("(<" + tag + "\\b[^>]*>)([\\s\\S]*?)(</" + tag + ">)",
                 Pattern.CASE_INSENSITIVE);
-        return addCdataImpl(text, p, varTagPattern);
+        return addCdataImpl(text, p, vp);
     }
 
-    private static String addCdataForComponent(String text, String cmptype, Pattern varTagPattern) {
+    private static String addCdataForComponent(String text, String ct, Pattern vp) {
         Pattern p = Pattern.compile(
-                "(<component\\b[^>]*\\bcmptype\\s*=\\s*['\"]" + cmptype + "['\"][^>]*>)"
-                        + "([\\s\\S]*?)(</component>)",
-                Pattern.CASE_INSENSITIVE);
-        return addCdataImpl(text, p, varTagPattern);
+                "(<component\\b[^>]*\\bcmptype\\s*=\\s*['\"]" + ct + "['\"][^>]*>)"
+                        + "([\\s\\S]*?)(</component>)", Pattern.CASE_INSENSITIVE);
+        return addCdataImpl(text, p, vp);
     }
 
-    private static String addCdataImpl(String text, Pattern p, Pattern varTagPattern) {
+    private static String addCdataImpl(String text, Pattern p, Pattern vp) {
         Matcher m = p.matcher(text);
         StringBuffer sb = new StringBuffer();
-
         while (m.find()) {
-            String open    = m.group(1);
-            String content = m.group(2);
-            String close   = m.group(3);
-
+            String open = m.group(1), content = m.group(2), close = m.group(3);
             if (content.contains("<![CDATA[")) {
                 m.appendReplacement(sb, Matcher.quoteReplacement(open + content + close));
                 continue;
             }
-
             int pos = m.start();
             while (pos > 0 && text.charAt(pos - 1) != '\n') pos--;
             int openIndent = 0;
             while (pos < text.length() && text.charAt(pos) == ' ') { openIndent++; pos++; }
 
             int varIdx = -1;
-            if (varTagPattern != null) {
-                Matcher vm = varTagPattern.matcher(content);
+            if (vp != null) {
+                Matcher vm = vp.matcher(content);
                 if (vm.find()) {
-                    int back = vm.start();
-                    while (back > 0 && content.charAt(back - 1) != '\n') back--;
-                    varIdx = back;
+                    int b = vm.start();
+                    while (b > 0 && content.charAt(b - 1) != '\n') b--;
+                    varIdx = b;
                 }
             }
             String codePart = varIdx >= 0 ? content.substring(0, varIdx) : content;
@@ -213,7 +194,6 @@ public final class CodeFormatter {
             }
 
             int cdataIndent = openIndent + 4;
-
             String[] codeLines = codePart.split("\\r?\\n", -1);
             int minIndent = Integer.MAX_VALUE;
             for (String s : codeLines) {
@@ -225,54 +205,47 @@ public final class CodeFormatter {
             if (minIndent == Integer.MAX_VALUE) minIndent = 0;
             int adjust = cdataIndent - minIndent;
 
-            StringBuilder newContent = new StringBuilder();
-            newContent.append("\n").append(" ".repeat(cdataIndent)).append("<![CDATA[\n");
-
+            StringBuilder nc = new StringBuilder();
+            nc.append("\n").append(" ".repeat(cdataIndent)).append("<![CDATA[\n");
             for (String s : codeLines) {
-                if (s.trim().isEmpty()) {
-                    newContent.append("\n");
-                } else {
-                    int lead = 0;
-                    while (lead < s.length() && s.charAt(lead) == ' ') lead++;
-                    String stripped = s.substring(lead);
-                    int newLead = Math.max(cdataIndent, lead + adjust);
-                    newContent.append(" ".repeat(newLead)).append(stripped).append("\n");
-                }
+                if (s.trim().isEmpty()) { nc.append("\n"); continue; }
+                int lead = 0;
+                while (lead < s.length() && s.charAt(lead) == ' ') lead++;
+                String stripped = s.substring(lead);
+                int newLead = Math.max(cdataIndent, lead + adjust);
+                nc.append(" ".repeat(newLead)).append(stripped).append("\n");
             }
-            newContent.append(" ".repeat(openIndent)).append("]]>");
+            nc.append(" ".repeat(cdataIndent)).append("]]>");
 
             if (!varsPart.isEmpty()) {
-                String[] varLines = varsPart.split("\\r?\\n", -1);
-                int varMinIndent = Integer.MAX_VALUE;
-                for (String s : varLines) {
+                String[] vl = varsPart.split("\\r?\\n", -1);
+                int vm2 = Integer.MAX_VALUE;
+                for (String s : vl) {
                     if (s.trim().isEmpty()) continue;
                     int lead = 0;
                     while (lead < s.length() && s.charAt(lead) == ' ') lead++;
-                    varMinIndent = Math.min(varMinIndent, lead);
+                    vm2 = Math.min(vm2, lead);
                 }
-                if (varMinIndent == Integer.MAX_VALUE) varMinIndent = 0;
-                int varAdjust = cdataIndent - varMinIndent;
-
-                for (String s : varLines) {
+                if (vm2 == Integer.MAX_VALUE) vm2 = 0;
+                int va = cdataIndent - vm2;
+                for (String s : vl) {
                     if (s.trim().isEmpty()) continue;
                     int lead = 0;
                     while (lead < s.length() && s.charAt(lead) == ' ') lead++;
                     String stripped = s.substring(lead);
-                    int newLead = Math.max(cdataIndent, lead + varAdjust);
-                    newContent.append("\n").append(" ".repeat(newLead)).append(stripped);
+                    int newLead = Math.max(cdataIndent, lead + va);
+                    nc.append("\n").append(" ".repeat(newLead)).append(stripped);
                 }
             }
-
-            newContent.append("\n").append(" ".repeat(openIndent));
-
-            m.appendReplacement(sb, Matcher.quoteReplacement(open + newContent.toString() + close));
+            nc.append("\n").append(" ".repeat(openIndent));
+            m.appendReplacement(sb, Matcher.quoteReplacement(open + nc.toString() + close));
         }
         m.appendTail(sb);
         return sb.toString();
     }
 
     // ============================================================
-    //  2. JS FORMATTING ВНУТРИ SCRIPT-CDATA
+    //  2. JS FORMATTING
     // ============================================================
     private static String formatJsInCdata(String text) {
         text = formatJsInBlocks(text, SCRIPT_COMPONENT_PATTERN);
@@ -284,157 +257,191 @@ public final class CodeFormatter {
         Matcher m = p.matcher(text);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
-            String formatted = formatJs(m.group(3));
+            int cdataLocalPos = m.group(2).indexOf("<![CDATA[");
+            int cdataStartInText = m.start(2) + cdataLocalPos;
+            int lineStart = text.lastIndexOf('\n', cdataStartInText - 1) + 1;
+            int cdataIndent = cdataStartInText - lineStart;
+
+            String formatted = formatJs(m.group(3), cdataIndent);
             m.appendReplacement(sb, Matcher.quoteReplacement(
-                    m.group(1) + m.group(2) + formatted + m.group(4)));
+                    m.group(1) + "\n" +
+                            " ".repeat(cdataIndent) + "<![CDATA[\n" +
+                            formatted + "\n" +
+                            " ".repeat(cdataIndent) + "]]>"
+            ));
         }
         m.appendTail(sb);
         return sb.toString();
     }
 
-    private static String formatJs(String code) {
+    private static String formatJs(String code, int baseIndent) {
         if (code == null || code.isEmpty()) return code;
-
-        // 1. function(...)\n{  →  function(...) {
-        code = code.replaceAll(
-                "(?m)(function\\s*\\([^)]*\\))\\s*\\n[ \\t]*\\{", "$1 {");
-
-        // 2. if( while( for( switch(  →  if ( ...
-        code = code.replaceAll("\\b(if|while|for|switch)\\(", "$1 (");
-
-        // 3. Пробел после запятой (вне строк)
+        code = convertJsQuotes(code);
         code = addCommaSpaces(code);
-
-        // 4. Строгое сравнение: == → ===, != → !==
+        code = code.replaceAll("\\b(if|while|for|switch)\\(", "$1 (");
         code = code.replaceAll("(?<![=!<>])\\s*==\\s*(?!=)", " === ");
         code = code.replaceAll("(?<![=!<>])\\s*!=\\s*(?!=)", " !== ");
-
-        // 5. + (унарный) для числового сравнения функций
         code = code.replaceAll(
                 "(?<![+\\w])((?:getVar|parseInt|parseFloat)\\s*\\([^)]*\\))"
-                        + "\\s*===\\s*(\\d+(?:\\.\\d+)?)\\b",
-                "+$1 === $2");
+                        + "\\s*===\\s*(\\d+(?:\\.\\d+)?)\\b", "+$1 === $2");
 
-        // 6. Обернуть однострочный if без { } в блок
-        code = wrapSingleStatementIf(code);
-
-        // 7. ; после закрывающей } тела Form.X = function () { … }
+        code = mergeJsBraces(code);
+        code = reindentJsBlocks(code, baseIndent);
         code = addSemicolonAfterFunctions(code);
-
         return code;
     }
 
-    private static String addCommaSpaces(String code) {
-        StringBuilder out = new StringBuilder(code.length() + 16);
-        boolean inStr = false;
-        char strChar = 0;
-        for (int i = 0; i < code.length(); i++) {
-            char c = code.charAt(i);
-            if (inStr) {
-                out.append(c);
-                if (c == strChar && (i == 0 || code.charAt(i - 1) != '\\')) inStr = false;
-            } else if (c == '\'' || c == '"') {
-                inStr = true;
-                strChar = c;
-                out.append(c);
-            } else if (c == ',') {
-                out.append(c);
-                if (i + 1 < code.length()) {
-                    char n = code.charAt(i + 1);
-                    if (!Character.isWhitespace(n) && n != ')' && n != ']' && n != '}') {
-                        out.append(' ');
+    private static String mergeJsBraces(String code) {
+        String[] lines = code.split("\n", -1);
+        List<String> res = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String trimmed = line.strip();
+
+            if (trimmed.equals("{")) {
+                if (!res.isEmpty()) {
+                    String prev = res.get(res.size() - 1).strip();
+                    if (prev.endsWith(")") || prev.endsWith("else") || prev.endsWith("do") || prev.endsWith("try") || prev.endsWith("finally")) {
+                        res.set(res.size() - 1, res.get(res.size() - 1).stripTrailing() + " {");
+                        continue;
                     }
                 }
-            } else {
-                out.append(c);
             }
+
+            if (trimmed.equals("else") || trimmed.equals("else {")) {
+                if (!res.isEmpty()) {
+                    String prev = res.get(res.size() - 1).strip();
+                    if (prev.equals("}")) {
+                        String merged = res.get(res.size() - 1).stripTrailing() + " " + trimmed;
+                        if (trimmed.equals("else") && i + 1 < lines.length && lines[i + 1].strip().equals("{")) {
+                            merged += " {";
+                            i++;
+                        }
+                        res.set(res.size() - 1, merged);
+                        continue;
+                    }
+                }
+            }
+
+            if (trimmed.startsWith("else")) {
+                if (!res.isEmpty() && res.get(res.size() - 1).strip().equals("}")) {
+                    res.set(res.size() - 1, res.get(res.size() - 1).stripTrailing() + " " + trimmed);
+                    continue;
+                }
+            }
+
+            res.add(line);
+        }
+        return String.join("\n", res);
+    }
+
+    private static String reindentJsBlocks(String code, int baseIndent) {
+        String[] lines = code.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        for (String line : lines) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) {
+                sb.append("\n");
+                continue;
+            }
+            if (trimmed.startsWith("}")) {
+                depth = Math.max(0, depth - 1);
+            }
+            sb.append(" ".repeat(baseIndent + depth * 4)).append(trimmed).append("\n");
+            if (trimmed.endsWith("{")) {
+                depth++;
+            }
+        }
+        if (sb.length() > 0) sb.setLength(sb.length() - 1);
+        return sb.toString();
+    }
+
+    private static String convertJsQuotes(String code) {
+        StringBuilder out = new StringBuilder(code.length() + 16);
+        int i = 0, n = code.length();
+        while (i < n) {
+            char c = code.charAt(i);
+            if (c == '\'') {
+                out.append(c); i++;
+                while (i < n) {
+                    char ch = code.charAt(i);
+                    out.append(ch); i++;
+                    if (ch == '\\' && i < n) { out.append(code.charAt(i)); i++; continue; }
+                    if (ch == '\'') break;
+                }
+            } else if (c == '`') {
+                out.append(c); i++;
+                while (i < n) {
+                    char ch = code.charAt(i);
+                    out.append(ch); i++;
+                    if (ch == '\\' && i < n) { out.append(code.charAt(i)); i++; continue; }
+                    if (ch == '`') break;
+                }
+            } else if (c == '"') {
+                int start = i; i++;
+                StringBuilder cont = new StringBuilder();
+                boolean ok = true;
+                while (i < n) {
+                    char ch = code.charAt(i);
+                    if (ch == '\\' && i + 1 < n) {
+                        char nx = code.charAt(i + 1);
+                        if (nx == '"') cont.append('"');
+                        else if (nx == '\\') cont.append('\\');
+                        else cont.append('\\').append(nx);
+                        i += 2; continue;
+                    }
+                    if (ch == '"') { i++; break; }
+                    if (ch == '{' || ch == '}' || ch == '[' || ch == ']') ok = false;
+                    cont.append(ch); i++;
+                }
+                if (!ok) out.append(code, start, i);
+                else {
+                    String s = cont.toString().replace("\\'", "'");
+                    s = s.replace("'", "\\'");
+                    out.append('\'').append(s).append('\'');
+                }
+            } else { out.append(c); i++; }
         }
         return out.toString();
     }
 
-    private static String wrapSingleStatementIf(String code) {
-        String[] lines = code.split("\n", -1);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < lines.length; i++) {
-            sb.append(tryWrapIf(lines[i]));
-            if (i < lines.length - 1) sb.append("\n");
-        }
-        return sb.toString();
-    }
-
-    private static String tryWrapIf(String line) {
-        String trimmed = line.stripLeading();
-        String indent  = line.substring(0, line.length() - trimmed.length());
-
-        if (!trimmed.startsWith("if ") && !trimmed.startsWith("if(")) return line;
-
-        int ifIdx = trimmed.indexOf("if");
-        int parenStart = trimmed.indexOf('(', ifIdx);
-        if (parenStart < 0) return line;
-
-        int depth = 0;
-        int parenEnd = -1;
-        boolean inStr = false;
-        char strChar = 0;
-        for (int i = parenStart; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
+    private static String addCommaSpaces(String code) {
+        StringBuilder out = new StringBuilder(code.length() + 16);
+        boolean inStr = false; char sc = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
             if (inStr) {
-                if (c == strChar && (i == 0 || trimmed.charAt(i - 1) != '\\')) inStr = false;
-                continue;
-            }
-            if (c == '\'' || c == '"') { inStr = true; strChar = c; continue; }
-            if (c == '(') depth++;
-            else if (c == ')') {
-                depth--;
-                if (depth == 0) { parenEnd = i; break; }
-            }
+                out.append(c);
+                if (c == sc && (i == 0 || code.charAt(i - 1) != '\\')) inStr = false;
+            } else if (c == '\'' || c == '"') {
+                inStr = true; sc = c; out.append(c);
+            } else if (c == ',') {
+                out.append(c);
+                if (i + 1 < code.length()) {
+                    char nx = code.charAt(i + 1);
+                    if (!Character.isWhitespace(nx) && nx != ')' && nx != ']' && nx != '}') out.append(' ');
+                }
+            } else out.append(c);
         }
-        if (parenEnd < 0) return line;
-
-        String cond  = trimmed.substring(parenStart + 1, parenEnd);
-        String after = trimmed.substring(parenEnd + 1).trim();
-        if (after.isEmpty() || after.startsWith("{")) return line;
-        if (!after.endsWith(";")) return line;
-
-        String stmt = after.substring(0, after.length() - 1).trim();
-        if (stmt.isEmpty()) return line;
-
-        String innerIndent = indent + "    ";
-        return indent + "if (" + cond + ") {\n"
-                + innerIndent + stmt + ";\n"
-                + indent + "}";
+        return out.toString();
     }
 
     private static String addSemicolonAfterFunctions(String code) {
         String[] lines = code.split("\n", -1);
         StringBuilder sb = new StringBuilder();
-        int depth = 0;
-        boolean inFn = false;
-        int fnStartDepth = 0;
-
+        int depth = 0; boolean inFn = false; int startDepth = 0;
         for (int i = 0; i < lines.length; i++) {
-            String line    = lines[i];
+            String line = lines[i];
             String trimmed = line.trim();
-
-            if (!inFn && FORM_FUNC_ASSIGN.matcher(trimmed).find()) {
-                inFn = true;
-                fnStartDepth = depth;
-            }
-
-            int[] d = new int[] { depth };
-            countBraces(trimmed, d);
-            depth = d[0];
-
-            if (inFn && depth == fnStartDepth
-                    && trimmed.startsWith("}")
-                    && !trimmed.startsWith("};")) {
-                int bracePos = line.lastIndexOf('}');
-                if (bracePos >= 0) {
-                    line = line.substring(0, bracePos + 1) + ";" + line.substring(bracePos + 1);
-                }
+            if (!inFn && FORM_FUNC_ASSIGN.matcher(trimmed).find()) { inFn = true; startDepth = depth; }
+            int[] d = {depth}; countBraces(trimmed, d); depth = d[0];
+            if (inFn && depth == startDepth && trimmed.startsWith("}")
+                    && !trimmed.startsWith("};") && !trimmed.startsWith("} else")) {
+                int bp = line.lastIndexOf('}');
+                if (bp >= 0) line = line.substring(0, bp + 1) + ";" + line.substring(bp + 1);
                 inFn = false;
             }
-
             sb.append(line);
             if (i < lines.length - 1) sb.append("\n");
         }
@@ -442,153 +449,245 @@ public final class CodeFormatter {
     }
 
     private static void countBraces(String line, int[] depth) {
-        boolean inStr = false;
-        char strChar = 0;
+        boolean inStr = false; char sc = 0;
         for (int j = 0; j < line.length(); j++) {
             char c = line.charAt(j);
             if (inStr) {
-                if (c == strChar && (j == 0 || line.charAt(j - 1) != '\\')) inStr = false;
+                if (c == sc && (j == 0 || line.charAt(j - 1) != '\\')) inStr = false;
                 continue;
             }
-            if (c == '\'' || c == '"') { inStr = true; strChar = c; continue; }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; continue; }
             if (c == '{') depth[0]++;
             else if (c == '}') depth[0]--;
         }
     }
 
     // ============================================================
-    //  3. ВЫРАВНИВАНИЕ АТРИБУТОВ В VAR-ТЕГАХ
+    //  3. SQL FORMATTING
     // ============================================================
-    private static String formatXmlTags(String text) {
-        String[] lines = text.split("\r?\n", -1);
+    private static String formatSqlInCdata(String text) {
+        text = formatSqlInBlocks(text, SQL_ACTION_COMPONENT);
+        text = formatSqlInBlocks(text, SQL_CMP_ACTION);
+        return text;
+    }
 
-        List<Integer> cmpIdx  = new ArrayList<>();
-        List<Integer> compIdx = new ArrayList<>();
+    private static String formatSqlInBlocks(String text, Pattern p) {
+        Matcher m = p.matcher(text);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            int cdataLocalPos = m.group(2).indexOf("<![CDATA[");
+            int cdataStartInText = m.start(2) + cdataLocalPos;
+            int lineStart = text.lastIndexOf('\n', cdataStartInText - 1) + 1;
+            int cdataIndent = cdataStartInText - lineStart;
 
-        for (int i = 0; i < lines.length; i++) {
-            String t = lines[i].trim();
-            if (t.startsWith("<cmpActionVar") || t.startsWith("<cmpDataSetVar")) {
-                cmpIdx.add(i);
-            } else if (t.startsWith("<component") && COMPONENT_VAR_TAG.matcher(t).find()) {
-                compIdx.add(i);
+            String formatted = formatSqlCode(m.group(3), cdataIndent);
+            m.appendReplacement(sb, Matcher.quoteReplacement(
+                    m.group(1) + "\n" +
+                            " ".repeat(cdataIndent) + "<![CDATA[\n" +
+                            formatted + "\n" +
+                            " ".repeat(cdataIndent) + "]]>"
+            ));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String formatSqlCode(String code, int baseIndent) {
+        if (code == null || code.isEmpty()) return code;
+
+        String[] raw = code.split("\n", -1);
+        List<String> lines = new ArrayList<>();
+        for (String l : raw) {
+            l = l.replace("\t", "    ").strip();
+            if (!l.isEmpty()) lines.add(l);
+        }
+
+        // Merge keyword with next line if it's alone
+        for (int i = 0; i < lines.size() - 1; i++) {
+            String t = lines.get(i).toLowerCase();
+            if (t.equals("select") || t.equals("into") || t.equals("from") || t.equals("where") || t.equals("order by") || t.equals("group by") || t.equals("having")) {
+                String next = lines.get(i + 1);
+                String kw = detectSqlKeyword(next.toLowerCase());
+                if (kw == null) {
+                    lines.set(i, lines.get(i) + " " + next);
+                    lines.remove(i + 1);
+                    i--;
+                }
             }
         }
 
-        reformatGroup(lines, cmpIdx, true);
-        reformatGroup(lines, compIdx, false);
+        StringBuilder out = new StringBuilder();
+        int nextAlignCol = baseIndent;
 
+        for (String line : lines) {
+            String lower = line.toLowerCase();
+            String kw = detectSqlKeyword(lower);
+
+            int indent;
+            if (kw == null) {
+                indent = nextAlignCol;
+            } else {
+                switch (kw) {
+                    case "begin":
+                    case "declare":
+                    case "exception":
+                    case "end":
+                        indent = baseIndent;
+                        nextAlignCol = baseIndent;
+                        break;
+                    case "select":
+                    case "insert":
+                    case "update":
+                    case "delete":
+                    case "merge":
+                        indent = baseIndent + 2;
+                        nextAlignCol = indent + kw.length() + 1;
+                        break;
+                    case "into":
+                    case "from":
+                        indent = baseIndent + 4;
+                        nextAlignCol = indent + kw.length() + 1;
+                        break;
+                    case "where":
+                    case "having":
+                    case "union":
+                        indent = baseIndent + 3;
+                        nextAlignCol = indent + kw.length() + 1;
+                        break;
+                    case "order by":
+                    case "group by":
+                    case "and":
+                    case "or":
+                        indent = baseIndent + 3;
+                        nextAlignCol = indent + kw.length() + 1;
+                        break;
+                    default:
+                        indent = baseIndent;
+                        nextAlignCol = baseIndent;
+                }
+            }
+            out.append(" ".repeat(Math.max(0, indent))).append(line).append("\n");
+        }
+        if (out.length() > 0) out.setLength(out.length() - 1);
+        return out.toString();
+    }
+
+    private static String detectSqlKeyword(String lower) {
+        if (lower.startsWith("order by") || lower.equals("order by")) return "order by";
+        if (lower.startsWith("group by") || lower.equals("group by")) return "group by";
+        if (lower.startsWith("end if") || lower.startsWith("end loop") || lower.startsWith("end case")
+                || lower.startsWith("end;") || lower.equals("end")) return "end";
+        String[] one = {"begin","declare","exception","select","insert","update","delete","merge",
+                "into","from","where","and","or","having","union",
+                "if","loop","for","while"};
+        for (String k : one) {
+            if (lower.equals(k) || lower.startsWith(k + " ") || lower.startsWith(k + "\t")
+                    || lower.startsWith(k + "(") || lower.startsWith(k + ";")) return k;
+        }
+        return null;
+    }
+
+    // ============================================================
+    //  4. VAR-TAG ATTRIBUTE ALIGNMENT
+    // ============================================================
+    private static String formatXmlTags(String text, boolean isFrm) {
+        String[] lines = text.split("\r?\n", -1);
+        List<Integer> cmpIdx = new ArrayList<>();
+        List<Integer> compIdx = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.startsWith("<cmpActionVar") || t.startsWith("<cmpDataSetVar")) cmpIdx.add(i);
+            else if (t.startsWith("<component") && COMPONENT_VAR_TAG.matcher(t).find()) compIdx.add(i);
+        }
+        reformatGroup(lines, cmpIdx, true, isFrm);
+        reformatGroup(lines, compIdx, false, isFrm);
         return String.join("\n", lines);
     }
 
-    private static void reformatGroup(String[] lines, List<Integer> indices, boolean cmpForm) {
-        if (indices.isEmpty()) return;
+    private static void reformatGroup(String[] lines, List<Integer> idx, boolean cmpForm, boolean isFrm) {
+        if (idx.isEmpty()) return;
+        int maxName = 0, maxSrc = 0, maxSrctype = 0, maxPut = 0;
 
-        int maxName = 0, maxSrc = 0, maxSrctype = 0;
-        int maxSrctypeWithPut = 0, maxPut = 0;
-
-        for (int idx : indices) {
-            String l = lines[idx];
-            maxName    = Math.max(maxName,    attrLen(l, "name"));
-            maxSrc     = Math.max(maxSrc,     attrLen(l, "src"));
-            int stLen  = attrLen(l, "srctype");
-            maxSrctype = Math.max(maxSrctype, stLen);
+        for (int i : idx) {
+            String l = lines[i];
+            maxName = Math.max(maxName, attrLen(l, "name"));
+            maxSrc = Math.max(maxSrc, attrLen(l, "src"));
+            maxSrctype = Math.max(maxSrctype, attrLen(l, "srctype"));
             if (hasAttr(l, "put")) {
-                maxSrctypeWithPut = Math.max(maxSrctypeWithPut, stLen);
-                maxPut = Math.max(maxPut, attrLen(l, "put"));
+                maxPut = Math.max(maxPut, 6); // put="" is length 6
             }
         }
 
-        for (int idx : indices) {
-            String line     = lines[idx];
-            String trimmed  = line.stripLeading();
-            String indent   = line.substring(0, line.length() - trimmed.length());
-
+        for (int i : idx) {
+            String line = lines[i];
+            String trimmed = line.stripLeading();
+            String indent = line.substring(0, line.length() - trimmed.length());
             String prefix;
-            if (cmpForm) {
-                prefix = trimmed.startsWith("<cmpActionVar")
-                        ? "<cmpActionVar " : "<cmpDataSetVar ";
-            } else {
-                String cmptype = extractAttr(trimmed, "cmptype");
-                prefix = "<component cmptype=\"" + cmptype + "\" ";
-            }
+            if (cmpForm) prefix = trimmed.startsWith("<cmpActionVar") ? "<cmpActionVar " : "<cmpDataSetVar ";
+            else prefix = "<component cmptype=\"" + extractAttr(trimmed, "cmptype") + "\" ";
 
             StringBuilder sb = new StringBuilder(indent).append(prefix);
-
             String nameAttr = "name=\"" + extractAttr(trimmed, "name") + "\"";
             sb.append(nameAttr).append(pad(maxName, nameAttr.length()));
-
             String srcAttr = "src=\"" + extractAttr(trimmed, "src") + "\"";
             sb.append(srcAttr).append(pad(maxSrc, srcAttr.length()));
-
-            String srctypeAttr = "srctype=\"" + extractAttr(trimmed, "srctype") + "\"";
-            sb.append(srctypeAttr);
+            String stAttr = "srctype=\"" + extractAttr(trimmed, "srctype") + "\"";
+            sb.append(stAttr);
 
             boolean hasPut = hasAttr(trimmed, "put");
             boolean hasLen = hasAttr(trimmed, "len");
-            boolean hasGet = hasAttr(trimmed, "get");
+
+            // Очищаем put, если это FRM файл
+            String putAttr = "put=\"\"";
 
             if (hasPut) {
-                int col = maxSrctypeWithPut > 0 ? maxSrctypeWithPut : maxSrctype;
-                sb.append(pad(col, srctypeAttr.length()));
-                String putAttr = "put=\"" + extractAttr(trimmed, "put") + "\"";
+                sb.append(pad(maxSrctype, stAttr.length()));
                 sb.append(putAttr);
                 if (hasLen) {
                     sb.append(pad(maxPut, putAttr.length()));
                     sb.append("len=\"").append(extractAttr(trimmed, "len")).append("\"");
                 }
             } else if (hasLen) {
-                sb.append(pad(maxSrctype, srctypeAttr.length()));
+                sb.append(pad(maxSrctype, stAttr.length()));
                 sb.append("len=\"").append(extractAttr(trimmed, "len")).append("\"");
             }
 
-            if (hasGet) {
+            // Добавляем get только если это НЕ FRM файл
+            if (!isFrm && hasAttr(trimmed, "get")) {
                 sb.append(" get=\"").append(extractAttr(trimmed, "get")).append("\"");
             }
 
             sb.append("/>");
-            lines[idx] = sb.toString();
+            lines[i] = sb.toString();
         }
     }
 
-    private static int attrLen(String line, String attrName) {
-        return (attrName + "=\"" + extractAttr(line, attrName) + "\"").length();
+    private static int attrLen(String line, String attr) {
+        return (attr + "=\"" + extractAttr(line, attr) + "\"").length();
     }
-
-    private static boolean hasAttr(String line, String attrName) {
-        return Pattern.compile("\\b" + attrName + "\\s*=").matcher(line).find();
+    private static boolean hasAttr(String line, String attr) {
+        return Pattern.compile("\\b" + attr + "\\s*=").matcher(line).find();
     }
-
-    private static String pad(int max, int actual) {
-        return " ".repeat(Math.max(1, max - actual + 1));
-    }
-
-    private static String extractAttr(String line, String attrName) {
-        Matcher m = Pattern.compile("\\b" + attrName + "=\"([^\"]*)\"").matcher(line);
+    private static String pad(int max, int actual) { return " ".repeat(Math.max(1, max - actual + 1)); }
+    private static String extractAttr(String line, String attr) {
+        Matcher m = Pattern.compile("\\b" + attr + "=\"([^\"]*)\"").matcher(line);
         return m.find() ? m.group(1) : "";
     }
 
     // ============================================================
-    //  4. PL/SQL: РАЗБИЕНИЕ ВЫЗОВОВ С => НА МНОГОСТРОЧНЫЕ
+    //  5. PL/SQL CALL BREAK
     // ============================================================
     private static String fixPlSqlCalls(String text) {
         String[] lines = text.split("\r?\n", -1);
         List<String> result = new ArrayList<>();
-
         for (String line : lines) {
             Matcher m = FUNC_CALL_PATTERN.matcher(line);
             if (!m.matches()) { result.add(line); continue; }
-
-            String indent   = m.group(1);
-            String funcName = m.group(2);
-            String params   = m.group(3);
-
+            String indent = m.group(1), fn = m.group(2), params = m.group(3);
             List<String> parts = splitParams(params);
             if (parts.size() < 2) { result.add(line); continue; }
-
-            String[] keys = new String[parts.size()];
-            String[] vals = new String[parts.size()];
-            int maxKey = 0;
-            boolean valid = true;
+            String[] keys = new String[parts.size()], vals = new String[parts.size()];
+            int maxKey = 0; boolean valid = true;
             for (int i = 0; i < parts.size(); i++) {
                 String p = parts.get(i).trim();
                 int arrow = p.indexOf("=>");
@@ -598,18 +697,13 @@ public final class CodeFormatter {
                 maxKey = Math.max(maxKey, keys[i].length());
             }
             if (!valid) { result.add(line); continue; }
-
-            String prefix     = indent + funcName + "(";
-            String contIndent = " ".repeat(prefix.length());
-
+            String prefix = indent + fn + "(";
+            String cont = " ".repeat(prefix.length());
             for (int i = 0; i < parts.size(); i++) {
                 String p = " ".repeat(maxKey - keys[i].length() + 1);
-                String ending = (i < parts.size() - 1) ? "," : ");";
-                if (i == 0) {
-                    result.add(prefix + keys[i] + p + "=> " + vals[i] + ending);
-                } else {
-                    result.add(contIndent + keys[i] + p + "=> " + vals[i] + ending);
-                }
+                String end = (i < parts.size() - 1) ? "," : ");";
+                if (i == 0) result.add(prefix + keys[i] + p + "=> " + vals[i] + end);
+                else result.add(cont + keys[i] + p + "=> " + vals[i] + end);
             }
         }
         return String.join("\n", result);
@@ -617,29 +711,16 @@ public final class CodeFormatter {
 
     private static List<String> splitParams(String params) {
         List<String> out = new ArrayList<>();
-        int depth = 0;
-        StringBuilder cur = new StringBuilder();
-        boolean inStr = false;
-        char strChar = 0;
-
+        int depth = 0; StringBuilder cur = new StringBuilder();
+        boolean inStr = false; char sc = 0;
         for (int i = 0; i < params.length(); i++) {
             char c = params.charAt(i);
-            if (inStr) {
-                cur.append(c);
-                if (c == strChar) inStr = false;
-                continue;
-            }
-            if (c == '\'' || c == '"') {
-                inStr = true; strChar = c; cur.append(c);
-            } else if (c == '(') {
-                depth++; cur.append(c);
-            } else if (c == ')') {
-                depth--; cur.append(c);
-            } else if (c == ',' && depth == 0) {
-                out.add(cur.toString()); cur.setLength(0);
-            } else {
-                cur.append(c);
-            }
+            if (inStr) { cur.append(c); if (c == sc) inStr = false; continue; }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; cur.append(c); }
+            else if (c == '(') { depth++; cur.append(c); }
+            else if (c == ')') { depth--; cur.append(c); }
+            else if (c == ',' && depth == 0) { out.add(cur.toString()); cur.setLength(0); }
+            else cur.append(c);
         }
         if (cur.length() > 0) out.add(cur.toString());
         return out;

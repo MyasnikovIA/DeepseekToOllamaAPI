@@ -16,7 +16,7 @@
   // URL Ollama API — локальный или удалённый (без слэша на конце).
   // Примеры: "http://127.0.0.1:11434", "http://192.168.15.126:11434"
   //
-  "ollama_url": "http://192.168.15.126:11434",
+  "ollama_url": "http://192.168.131.221:11434",
 
   // Модель для чата по умолчанию. Должна быть установлена в Ollama
   // (проверить: `model: list` в чате или `ollama list`).
@@ -161,10 +161,10 @@
   "inline_extensions": [
     "bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
     , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
-    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less"
+    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less", "smali"
     , "log", "markdown", "md", "mjs", "mod", "php", "properties", "py"
     , "py3", "rb", "rs", "scala", "scss", "sh", "sql", "swift"
-    , "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml", "yml"
+    , "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml", "yml", "smali"
     , "zsh"
   ]
 }
