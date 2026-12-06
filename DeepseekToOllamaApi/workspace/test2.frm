@@ -20,29 +20,29 @@
         	}
         }
 
-    Form.OnShow = function() {
-    	if (getVar("action") === 'UPDATE' || +getVar('COPY') === 1) {
-    	    executeAction("SelectAction");
-    	}
-    }
-    Form.OnClose = function() {
-    	setVar('COPY', null, 1);
-    	setVar('PRIMARY', null, 1);
-    }
-    Form.OnButtonOk = function() {
-    	executeAction('InsertUpdateAction', base().OnSuccessAddUpdate);
-    }
+         Form.OnShow = function() {
+         	if (getVar("action") === 'UPDATE' || +getVar('COPY') === 1) {
+         	    executeAction("SelectAction");
+         	}
+         }
+         Form.OnClose = function() {
+         	setVar('COPY', null, 1);
+         	setVar('PRIMARY', null, 1);
+         }
+         Form.OnButtonOk = function() {
+         	executeAction('InsertUpdateAction', base().OnSuccessAddUpdate);
+         }
 
-    Form.OnSuccessAddUpdate = function() {
-    	if (getVar('action') === 'INSERT") {
-    		setVar('newid', getVar('NEW_ID'), 1);
-    	}
-    	setVar('ModalResult', 1, 1);
-    	setVar('COPY', null, 1);
-    	setVar('PRIMARY', null, 1);
-    	closeWindow();
-    }
-    ]]>
+         Form.OnSuccessAddUpdate = function() {
+         	if (getVar('action') === 'INSERT") {
+         		setVar('newid', getVar('NEW_ID'), 1);
+         	}
+         	setVar('ModalResult', 1, 1);
+         	setVar('COPY', null, 1);
+         	setVar('PRIMARY', null, 1);
+         	closeWindow();
+         }
+         ]]>
     </component>
     <component cmptype="Action" name="InsertUpdateAction" unit="PROF_CARD_MODELS_BF" mode="post">
          <component cmptype="ActionVar" name="pnlpu"         src="LPU"       srctype="session"/>
