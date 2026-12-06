@@ -13,20 +13,10 @@ import java.sql.SQLException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Экспандер для выполнения SQL-запросов, обернутых в тройные кавычки:
- *   ```select * from t```
- *   ```sql:med2des select * from t```
- *   ```sql
- *      med2des select * from t
- *   ```
- * Выполняет все найденные блоки последовательно (сверху вниз).
- */
 public class SqlBlockExpander implements ContextExpander {
 
-    // Ищет ```sql или ```, опционально имя подключения (с sql: или без), затем SQL-запрос
     private static final Pattern SQL_BLOCK_PATTERN = Pattern.compile(
-            "(?is)```(?:sql(?::([a-zA-Z0-9_.-]+))?)?\\s*(?:([a-zA-Z0-9_.-]+)\\s+(?=(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|SHOW|DESC|EXPLAIN)\\b))?((?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|SHOW|DESC|EXPLAIN)\\b.*?)```"
+            "(?is)```(?:sql(?::([a-zA-Z0-9_.-]+))?)?\\s*(?:(?:([a-zA-Z0-9_.-]+)\\s+)?((?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|SHOW|DESC|EXPLAIN)\\b.*?))```"
     );
 
     @Override
@@ -46,6 +36,11 @@ public class SqlBlockExpander implements ContextExpander {
     }
 
     @Override
+    public boolean isTerminal() {
+        return true;
+    }
+
+    @Override
     public String expand(String input) throws IOException {
         Matcher m = SQL_BLOCK_PATTERN.matcher(input);
         StringBuffer result = new StringBuffer();
@@ -53,15 +48,14 @@ public class SqlBlockExpander implements ContextExpander {
 
         while (m.find()) {
             count++;
-            String connName = m.group(1); // из ```sql:NAME
-            if (connName == null) connName = m.group(2); // из ```NAME SELECT
+            String connName = m.group(1);
+            if (connName == null) connName = m.group(2);
             String sql = m.group(3).trim();
 
             DbConnectionInfo info = null;
             if (connName != null && !connName.isBlank()) {
                 info = DbRegistry.get(connName);
             }
-            // Если имя не указано или не найдено, берем последнее использованное или единственное
             if (info == null) {
                 String lastConn = RuntimeState.getLastDbConnection();
                 if (lastConn != null) {
@@ -107,7 +101,6 @@ public class SqlBlockExpander implements ContextExpander {
 
     @Override
     public String getDescription() {
-        return "Execute SQL queries inside triple backticks sequentially. "
-                + "Optionally specify connection name as the first word inside the block (e.g. ```sql:prod SELECT ...```).";
+        return "Execute SQL queries inside triple backticks sequentially.";
     }
 }

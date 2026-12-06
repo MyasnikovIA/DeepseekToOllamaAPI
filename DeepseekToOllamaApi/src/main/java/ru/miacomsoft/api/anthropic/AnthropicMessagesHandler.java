@@ -11,25 +11,11 @@ import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
 import ru.miacomsoft.api.utils.SseWriter;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.commands.ContextExpander;
 
 import java.io.IOException;
 import java.io.OutputStream;
 
-/**
- * Anthropic Messages API handler: POST /anthropic/v1/messages.
- *
- * Единственная точка входа. Всю тяжёлую работу делегирует вспомогательным
- * классам (см. пакет ru.miacomsoft.api.anthropic):
- *
- *   - AnthropicModelResolver      — выбор модели, автоалиасы, кэш /api/tags;
- *   - AnthropicTools              — sanitize(tools[]), автоинжект query_database;
- *   - AnthropicInputParser        — парсинг messages[] → ollamaMessages[];
- *   - AnthropicEmbeddingHandler   — ответ в режиме embeddings.
- *
- * Память (recall_memory / remember_memory) — через MemoryTools.maybeInject().
- * Fetch-директивы ([FETCH] read:/sql:/recall:/…) — через FetchOrchestrator
- * и AnthropicDirectiveExtractor.
- */
 public final class AnthropicMessagesHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -61,10 +47,8 @@ public final class AnthropicMessagesHandler {
         }
 
         String lastUserText = AnthropicInputParser.getLastUserText(req);
-
         AnthropicModelResolver.ResolvedModel model = AnthropicModelResolver.resolve(req);
 
-        // Санитизация tools[] + автоинжект query_database и memory-tools.
         JSONArray tools = AnthropicTools.sanitize(req.optJSONArray("tools"));
         tools = AnthropicTools.maybeInjectDbTool(tools);
         tools = MemoryTools.maybeInject(tools, "anthropic");
@@ -72,8 +56,32 @@ public final class AnthropicMessagesHandler {
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
-        // Инплейс-экспансия контекста (read:/readdir:/show:/…): только для невидимых
-        // экспандеров, чтобы дальше по пайплайну ушёл уже обогащённый текст.
+        // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
+        if (!visiblePath && lastUserText != null) {
+            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+            if (exp != null && exp.isTerminal()) {
+                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+                ex.getResponseHeaders().set("Connection", "keep-alive");
+                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+                ex.sendResponseHeaders(200, 0);
+                OutputStream os = ex.getResponseBody();
+                SseWriter sse = new SseWriter(os);
+                sse.startMessage(model.requested());
+                try {
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, sse::textDelta);
+                    if (expanded != null) {
+                        sse.textDelta(expanded);
+                    }
+                    sse.finish("end_turn");
+                } catch (Exception e) {
+                    sse.fail("context expansion failed: " + e.getMessage());
+                }
+                return; // Завершаем запрос, LLM не вызывается
+            }
+        }
+        // ==================================================
+
         if (!visiblePath && lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -92,12 +100,10 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // Прямые команды (model:, sh:, db:, memory:, help: …) — до LLM не доходят.
         if (!visiblePath && lastUserText != null && CommandRouter.tryExecute(ex, lastUserText)) {
             return;
         }
 
-        // Режим embeddings — отдельный путь: возвращаем вектор, а не текст.
         if (AnthropicModelResolver.isEmbeddingModel(model.resolved())
                 && lastUserText != null && !lastUserText.trim().isEmpty()) {
             AnthropicEmbeddingHandler.handle(ex, model, lastUserText);
@@ -145,8 +151,6 @@ public final class AnthropicMessagesHandler {
 
         SseWriter sse = new SseWriter(os);
 
-        // Видимые экспандеры (show:/grep:/exec:): стримим их вывод прямо в SSE,
-        // затем пересобираем сообщения из уже обновлённого req.
         if (visiblePath) {
             sse.startMessage(model.requested());
             try {

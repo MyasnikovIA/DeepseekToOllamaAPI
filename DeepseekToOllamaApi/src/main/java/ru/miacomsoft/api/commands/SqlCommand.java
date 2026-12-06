@@ -33,6 +33,11 @@ public class SqlCommand implements ContextExpander {
     }
 
     @Override
+    public boolean isTerminal() {
+        return true;
+    }
+
+    @Override
     public String expand(String input) throws IOException {
         if (input == null) throw new IOException("empty input");
 
@@ -99,7 +104,6 @@ public class SqlCommand implements ContextExpander {
 
     /**
      * Форматирует результат SQL-запроса в виде Markdown-таблицы.
-     * Делает метод публичным, чтобы его мог использовать SqlBlockExpander.
      */
     public static String formatResultBlock(DbConnectionInfo info, String sql, DbQueryExecutor.Result res) {
         StringBuilder sb = new StringBuilder();
@@ -150,7 +154,6 @@ public class SqlCommand implements ContextExpander {
 
     private static String escapeTable(String val) {
         if (val == null) return "NULL";
-        // Экранируем вертикальную черту, чтобы не ломать таблицу
         return val.replace("|", "\\|").replace("\n", " ").replace("\r", "");
     }
 

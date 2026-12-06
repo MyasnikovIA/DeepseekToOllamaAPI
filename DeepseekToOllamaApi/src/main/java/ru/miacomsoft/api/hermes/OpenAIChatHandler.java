@@ -11,6 +11,7 @@ import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.anthropic.AnthropicPrompt;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.commands.ContextExpander;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.memory.MemoryTools;
 import ru.miacomsoft.api.utils.Http;
@@ -59,16 +60,43 @@ public final class OpenAIChatHandler {
         }
 
         String lastUserText = getLastUserText(req);
-
         ResolvedModel model = resolveRequestedModel(req);
 
-        // Санитизация инструментов + авто-добавление "query_database" и memory-tools.
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
         tools = maybeInjectDbTool(tools);
         tools = MemoryTools.maybeInject(tools, "openai");
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
+
+        // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
+        if (!visiblePath && lastUserText != null) {
+            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+            if (exp != null && exp.isTerminal()) {
+                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+                ex.getResponseHeaders().set("Connection", "keep-alive");
+                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+                ex.sendResponseHeaders(200, 0);
+                OutputStream os = ex.getResponseBody();
+                SseWriter sse = new SseWriter(os);
+                SseWriter.setOpenAIMode(true);
+                sse.startMessage(model.requested());
+                try {
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, sse::textDelta);
+                    if (expanded != null) {
+                        sse.textDelta(expanded);
+                    }
+                    sse.finish("end_turn");
+                } catch (Exception e) {
+                    sse.fail("context expansion failed: " + e.getMessage());
+                } finally {
+                    SseWriter.clearOpenAIMode();
+                }
+                return; // Завершаем запрос, LLM не вызывается
+            }
+        }
+        // ==================================================
 
         if (!visiblePath && lastUserText != null) {
             try {
