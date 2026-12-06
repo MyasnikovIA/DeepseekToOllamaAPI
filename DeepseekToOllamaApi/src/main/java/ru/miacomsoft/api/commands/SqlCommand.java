@@ -23,8 +23,8 @@ public class SqlCommand implements ContextExpander {
 
     @Override
     public boolean matches(String input) {
-        String lower = input.toLowerCase(Locale.ROOT);
-        return lower.equals("sql") || lower.equals("sql:") || lower.startsWith("sql:");
+        String lower = input.toLowerCase(Locale.ROOT).trim();
+        return lower.equals("sql") || lower.equals("sql:") || lower.startsWith("sql:") || lower.startsWith("sql+:");
     }
 
     @Override
@@ -33,17 +33,21 @@ public class SqlCommand implements ContextExpander {
     }
 
     @Override
-    public boolean isTerminal() {
-        return true;
+    public boolean isTerminal(String input) {
+        String lower = input.toLowerCase(Locale.ROOT).trim();
+        return !lower.startsWith("sql+:"); // по умолчанию терминальный, если нет +
     }
 
     @Override
     public String expand(String input) throws IOException {
         if (input == null) throw new IOException("empty input");
 
-        String raw = input.substring(input.indexOf(':') + 1).trim();
+        int colonIdx = input.indexOf(':');
+        if (colonIdx == -1) throw new IOException("invalid input: missing ':'");
+
+        String raw = input.substring(colonIdx + 1).trim();
         if (raw.isEmpty()) {
-            throw new IOException("usage: `sql:<name> <SQL...>` — connection name followed by SQL.");
+            throw new IOException("usage: `sql:<name> <SQL...>` (only output) or `sql+:<name> <SQL...>` (send to LLM).");
         }
 
         int nameEnd = 0;
@@ -78,12 +82,12 @@ public class SqlCommand implements ContextExpander {
     }
 
     @Override
-    public String getName() { return "sql:<name> <SQL>"; }
+    public String getName() { return "sql:<name> <SQL> | sql+:<name> <SQL>"; }
 
     @Override
     public String getDescription() {
         return "Execute a SQL query against a named database connection. "
-                + "The result is injected as a Markdown table.";
+                + "`sql:` only prints the table. `sql+:` also sends the table to the LLM for analysis.";
     }
 
     private static String unknownConnectionHint(String connName, String sql) {
@@ -102,9 +106,6 @@ public class SqlCommand implements ContextExpander {
         return sb.toString();
     }
 
-    /**
-     * Форматирует результат SQL-запроса в виде Markdown-таблицы.
-     */
     public static String formatResultBlock(DbConnectionInfo info, String sql, DbQueryExecutor.Result res) {
         StringBuilder sb = new StringBuilder();
         sb.append("=== SQL START ===\n");
@@ -121,7 +122,6 @@ public class SqlCommand implements ContextExpander {
             }
             sb.append("\n");
 
-            // Формируем Markdown-таблицу
             if (!res.columns.isEmpty()) {
                 sb.append("|");
                 for (String col : res.columns) {

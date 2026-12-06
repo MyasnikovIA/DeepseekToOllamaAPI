@@ -69,10 +69,11 @@ public final class OpenAIChatHandler {
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
+        // В методе handle(), после проверки visiblePath:
         // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
         if (!visiblePath && lastUserText != null) {
             ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
-            if (exp != null && exp.isTerminal()) {
+            if (exp != null && exp.isTerminal(lastUserText)) {
                 ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 ex.getResponseHeaders().set("Cache-Control", "no-cache");
                 ex.getResponseHeaders().set("Connection", "keep-alive");
@@ -83,7 +84,7 @@ public final class OpenAIChatHandler {
                 SseWriter.setOpenAIMode(true);
                 sse.startMessage(model.requested());
                 try {
-                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, sse::textDelta);
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
                     if (expanded != null) {
                         sse.textDelta(expanded);
                     }
