@@ -25,27 +25,33 @@ public class Main {
     private static volatile String cachedModel = null;
 
     public static void main(String[] args) throws Exception {
+        // 1. Загружаем конфигурацию
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
 
-        // Загружаем подключения к БД
-        DbRegistry.loadFromJson(cfg.dbConnections);
+        // 2. Проверяем и создаём рабочую директорию (workspace)
+        // Если путь относительный, он будет преобразован в абсолютный и сохранён в config.json
+        AppConfig.ensureWorkspace();
 
-        // Загружаем именованные каталоги
+        // 3. Загружаем именованные каталоги из конфига
         DirectoryRegistry.loadFromJson(cfg.namedDirectories);
 
-        // Инициализируем долговременную память
+        // 4. Загружаем подключения к БД из конфига
+        DbRegistry.loadFromJson(cfg.dbConnections);
+
+        // 5. Инициализируем долговременную память (SQLite)
         MemoryService.init();
 
-        // Восстанавливаем подключения и каталоги из памяти
+        // 6. Восстанавливаем данные из памяти (они перекрывают config.json)
         MemoryService.rehydrateDbConnections();
         MemoryService.rehydrateNamedDirectories();
 
+        // 7. Выводим диагностику
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
         Log.info(LogSubsystem.SERVER, "config: " + cfg);
         Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
         Log.info(LogSubsystem.SERVER, "ollama:  " + cfg.ollamaUrl);
-        Log.info(LogSubsystem.SERVER, "workspace: " + RuntimeState.getWorkspaceDir());
+        Log.info(LogSubsystem.SERVER, "workspace: " + cfg.workspaceDir);
         Log.info(LogSubsystem.SERVER, "named_directories: " + (DirectoryRegistry.isEmpty()
                 ? "<none>" : DirectoryRegistry.size() + " -> " + String.join(", ", DirectoryRegistry.list().stream().map(d -> d.name).toList())));
         Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
@@ -54,14 +60,15 @@ public class Main {
                 ? "enabled (entries=" + MemoryService.count() + ")" : "disabled"));
         System.out.println();
 
+        // 8. Выбираем модель Ollama
         List<String> installed = listInstalledModels(cfg.ollamaUrl);
-
         cachedModel = chooseModel(installed, cfg.model);
         Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
         System.out.println();
 
         RuntimeState.setActiveModel(cachedModel);
 
+        // 9. Запускаем HTTP-сервер
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
 

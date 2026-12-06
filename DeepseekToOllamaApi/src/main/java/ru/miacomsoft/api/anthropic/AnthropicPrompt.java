@@ -109,6 +109,7 @@ public final class AnthropicPrompt {
                 "                                      a directory (recursive)",
                 "     [FETCH] write:<path> \\n <content>",
                 "                                    — CREATE or overwrite a file with the given content.",
+                "                                      Content starts on the NEXT line (multiline supported).",
                 "                                      If the path has subdirectories, they are created automatically.",
                 "     [FETCH] delete:<path>          — delete a file or empty directory.");
     }
@@ -131,7 +132,7 @@ public final class AnthropicPrompt {
                 "       does not need to see it.",
                 "     • show: — when you want to PRESENT a file's contents to the user.",
                 "     • write: — when you need to CREATE or MODIFY a file (e.g., code, HTML, text).",
-                "       Pass the content immediately after a newline.",
+                "       Pass the content starting from the next line. Multiline is supported.",
                 "     • delete: — when you need to REMOVE a file.",
                 "     • grep: — when you need to FIND where some symbol lives.",
                 "     • sql:  — when you need data from a relational database (see DATABASES below).",
@@ -159,8 +160,10 @@ public final class AnthropicPrompt {
                 "  [FETCH] read:@../config/settings.xml",
                 "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
                 "  [FETCH] show:@../config/settings.xml",
-                "  [FETCH] write:src/Main.java \\n public class Main { ... }",
-                "  [FETCH] write:@web/index.html \\n <html><body>...</body></html>",
+                "  [FETCH] write:src/Main.java",
+                "  public class Main { ... }",
+                "  [FETCH] write:@web/index.html",
+                "  <html><body>...</body></html>",
                 "  [FETCH] sql:" + conn + " SELECT id, name FROM users WHERE id = 42",
                 "  [FETCH] recall:key:prod-db",
                 "",
@@ -178,10 +181,23 @@ public final class AnthropicPrompt {
                 "  • If you create a file with a RELATIVE path (e.g., `write:src/Main.java`), it will be",
                 "    created inside the WORKSPACE directory: `" + cfg.workspaceDir + "`.",
                 "  • When the user asks you to write a file, ALWAYS use `[FETCH] write:<path>` and output",
-                "    the file content on the NEXT line.",
+                "    the file content on the NEXT lines (multiline is supported).",
                 "  • If the user asks to place the file in a specific directory (e.g., 'web content'),",
                 "    use a NAMED DIRECTORY if one is available (e.g., `@web/`).",
-                "  • Available named directories (if any) will be listed in the DATABASES block.");
+                "",
+                "CRITICAL RULE FOR FILE CREATION:",
+                "  • When you create a file using `[FETCH] write:`, you MUST output the ENTIRE file content in one go.",
+                "  • DO NOT abbreviate, DO NOT use placeholders like `...`, `// rest of code here`, `/* ... */`, `<truncated>`, or any other shorthand.",
+                "  • The file will be saved EXACTLY as you write it. If the file is long, output it fully — even if it takes many tokens.",
+                "  • Failure to provide the full content will result in a broken file on the user's disk.",
+                "",
+                "Example:",
+                "  [FETCH] write:src/Main.java",
+                "  public class Main {",
+                "      public static void main(String[] args) {",
+                "          System.out.println(\"Hello\");",
+                "      }",
+                "  }");
     }
 
     private static String dbBlock(String conn, String dialect) {

@@ -56,6 +56,11 @@ public final class HermesPrompt {
         String mem = memoryBlock();
         if (!mem.isEmpty()) sb.append("\n").append(mem);
 
+        AppConfig cfg = AppConfig.current();
+        if (cfg.allowLlmWrite) {
+            sb.append("\n").append(workspaceBlock());
+        }
+
         return sb.toString();
     }
 
@@ -88,6 +93,35 @@ public final class HermesPrompt {
         List<DbConnectionInfo> list = DbRegistry.list();
         if (!list.isEmpty()) return list.get(0).effectiveType();
         return "";
+    }
+
+    /**
+     * Блок правил для создания и удаления файлов.
+     */
+    private static String workspaceBlock() {
+        AppConfig cfg = AppConfig.current();
+        return String.join("\n",
+                "FILE CREATION & WORKSPACE — IMPORTANT:",
+                "  • You have the ability to CREATE and DELETE files using text directives",
+                "    `[FETCH] write:<path>` and `[FETCH] delete:<path>`. (These are NOT native JSON tools.)",
+                "  • If you create a file with a RELATIVE path (e.g., `[FETCH] write:src/Main.java`), it will be",
+                "    created inside the WORKSPACE directory: `" + cfg.workspaceDir + "`.",
+                "  • To place a file in a specific directory (e.g., 'web content'), use a NAMED DIRECTORY",
+                "    if one is available (e.g., `[FETCH] write:@web/index.html`).",
+                "",
+                "CRITICAL RULE FOR FILE CREATION:",
+                "  • When you create a file using `[FETCH] write:`, you MUST output the ENTIRE file content in one go.",
+                "  • DO NOT abbreviate, DO NOT use placeholders like `...`, `// rest of code here`, `/* ... */`, `<truncated>`, or any other shorthand.",
+                "  • The file will be saved EXACTLY as you write it. If the file is long, output it fully — even if it takes many tokens.",
+                "  • Failure to provide the full content will result in a broken file on the user's disk.",
+                "",
+                "Example of a valid file creation:",
+                "  [FETCH] write:src/Main.java",
+                "  public class Main {",
+                "      public static void main(String[] args) {",
+                "          System.out.println(\"Hello\");",
+                "      }",
+                "  }");
     }
 
     private static String dbBlock(String conn, String dialect) {
@@ -163,18 +197,6 @@ public final class HermesPrompt {
         sb.append("    use the `read_file` native tool if available.\n");
         sb.append("  • If the content of a file is ALREADY present in the chat history, analyze it\n");
         sb.append("    DIRECTLY. Do NOT try to fetch it again or fetch its DDL.\n");
-
-        if (cfg.allowLlmWrite) {
-            sb.append("\nFILE CREATION & WORKSPACE — IMPORTANT:\n");
-            sb.append("  • You have the ability to CREATE and DELETE files using the text directives\n");
-            sb.append("    `[FETCH] write:<path> \\n <content>` and `[FETCH] delete:<path>`.\n");
-            sb.append("  • If you create a file with a RELATIVE path (e.g., `[FETCH] write:src/Main.java \\n <code>`),\n");
-            sb.append("    it will be created inside the WORKSPACE directory: `").append(cfg.workspaceDir).append("`.\n");
-            sb.append("  • When the user asks you to write a file, ALWAYS use the `[FETCH] write:<path>` syntax\n");
-            sb.append("    (even in tool mode) and output the file content on the NEXT line.\n");
-            sb.append("  • To place a file in a specific directory (e.g., 'web content'), use a NAMED DIRECTORY\n");
-            sb.append("    (e.g., `[FETCH] write:@web/index.html \\n <html>...</html>`).\n");
-        }
 
         sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
         sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");

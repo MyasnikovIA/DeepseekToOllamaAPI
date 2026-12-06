@@ -14,6 +14,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class AppConfig {
 
@@ -26,7 +28,7 @@ public final class AppConfig {
 
     public static final boolean DEFAULT_ALLOW_LLM_FETCH    = true;
     public static final boolean DEFAULT_ALLOW_LLM_EXEC     = true;
-    public static final boolean DEFAULT_ALLOW_LLM_WRITE    = true; // НОВОЕ
+    public static final boolean DEFAULT_ALLOW_LLM_WRITE    = true;
     public static final int     DEFAULT_MAX_FETCH_ITERATIONS = 3;
 
     public static final boolean DEFAULT_ALLOW_LLM_DB        = true;
@@ -63,7 +65,7 @@ public final class AppConfig {
 
     public final boolean      allowLlmFetch;
     public final boolean      allowLlmExec;
-    public final boolean      allowLlmWrite; // НОВОЕ
+    public final boolean      allowLlmWrite;
     public final int          maxFetchIterations;
 
     public final boolean      allowLlmDb;
@@ -77,7 +79,8 @@ public final class AppConfig {
     public final boolean      allowLlmMemory;
     public final boolean      allowLlmMemoryWrite;
 
-    public final String       workspaceDir;
+    // Поле не final, так как при старте может быть заменено на абсолютный путь
+    public volatile String    workspaceDir;
     public final JSONArray    namedDirectories;
 
     private AppConfig(int port, String ollamaUrl, String model,
@@ -155,6 +158,64 @@ public final class AppConfig {
         if (Files.isRegularFile(cwdConfig)) return parseFile(cwdConfig, false);
 
         return createAndLoadDefault();
+    }
+
+    /**
+     * Проверяет и создаёт рабочую директорию.
+     * Если путь относительный, он разрешается относительно user.dir,
+     * создаётся, а затем абсолютный путь записывается в config.json.
+     */
+    public static void ensureWorkspace() {
+        AppConfig cfg = current;
+        if (cfg == null) return;
+
+        Path wsPath = Paths.get(cfg.workspaceDir);
+        if (!wsPath.isAbsolute()) {
+            String userDir = System.getProperty("user.dir");
+            wsPath = Paths.get(userDir).resolve(cfg.workspaceDir).normalize();
+        }
+
+        try {
+            Files.createDirectories(wsPath);
+        } catch (IOException e) {
+            Log.error(LogSubsystem.CONFIG, "Не удалось создать рабочую директорию " + wsPath + ": " + e.getMessage());
+            return;
+        }
+
+        String absPath = wsPath.toString();
+        // Если путь изменился (был относительным или его не было) — обновляем конфиг
+        if (!absPath.equals(cfg.workspaceDir)) {
+            cfg.workspaceDir = absPath;
+            updateConfigFile("workspace_dir", absPath);
+            Log.info(LogSubsystem.CONFIG, "workspace_dir обновлён на абсолютный путь: " + absPath);
+        }
+    }
+
+    /**
+     * Обновляет значение ключа в JSON-файле, сохраняя все комментарии.
+     */
+    private static void updateConfigFile(String key, String value) {
+        AppConfig cfg = current;
+        if (cfg.sourcePath == null) return;
+        Path path = Paths.get(cfg.sourcePath);
+        if (!Files.exists(path)) return;
+
+        try {
+            String text = Files.readString(path, StandardCharsets.UTF_8);
+            // Экранируем обратные слеши для JSON
+            String jsonValue = value.replace("\\", "\\\\");
+            // Ищем "key": "value" (с учетом пробелов)
+            String regex = "(\"" + key + "\"\\s*:\\s*\")[^\"]*(\")";
+            Pattern p = Pattern.compile(regex);
+            Matcher m = p.matcher(text);
+
+            if (m.find()) {
+                String newText = m.replaceFirst(m.group(1) + jsonValue + m.group(2));
+                Files.writeString(path, newText, StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) {
+            Log.warn(LogSubsystem.CONFIG, "Не удалось обновить config.json: " + e.getMessage());
+        }
     }
 
     private static AppConfig createAndLoadDefault() {

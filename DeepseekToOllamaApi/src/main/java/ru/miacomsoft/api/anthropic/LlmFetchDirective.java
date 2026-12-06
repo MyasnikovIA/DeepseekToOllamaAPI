@@ -3,20 +3,17 @@ package ru.miacomsoft.api.anthropic;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 /**
  * Одна fetch-директива, извлечённая из ответа LLM.
  * Формат: [FETCH] read:../config/settings.xml
+ *         [FETCH] write:src/Main.java
+ *         public class Main { ... }   ← многострочный контент
  */
 public final class LlmFetchDirective {
 
-    /** Строка, начинающаяся с "[FETCH]" (с необязательными пробелами перед/после). */
-    private static final Pattern DIRECTIVE_LINE =
-            Pattern.compile("(?m)^[ \\t]*\\[FETCH\\][ \\t]*(.+?)[ \\t]*$");
-
-    private final String directive;  // "read:...", "readdir:...", "curl:..."
+    private final String directive;
 
     private LlmFetchDirective(String directive) {
         this.directive = directive;
@@ -32,21 +29,64 @@ public final class LlmFetchDirective {
 
     public String directive() { return directive; }
 
-    public boolean isRead()    { return directive.toLowerCase().startsWith("read:"); }
-    public boolean isCurl()    { return directive.toLowerCase().startsWith("curl:"); }
+    public boolean isRead()    { return directive.toLowerCase(Locale.ROOT).startsWith("read:"); }
+    public boolean isCurl()    { return directive.toLowerCase(Locale.ROOT).startsWith("curl:"); }
+    public boolean isWrite()   { return directive.toLowerCase(Locale.ROOT).startsWith("write:"); }
+    public boolean isDelete()  { return directive.toLowerCase(Locale.ROOT).startsWith("delete:"); }
 
     /**
-     * Извлекает все fetch-директивы из текста в порядке появления.
+     * Извлекает fetch-директивы из текста в порядке появления.
+     *
+     * Многострочные директивы (write:, remember:):
+     *   - захватывают все последующие строки до следующего `[FETCH]` или до конца текста;
+     *   - эти строки становятся частью директивы (отделены \n).
+     *
+     * Однострочные директивы (read:, sql:, show:, curl:, recall:, delete: и т.д.):
+     *   - берут только свою строку (как раньше).
      */
     public static List<LlmFetchDirective> parse(String text) {
         if (text == null || text.isEmpty()) return Collections.emptyList();
+
         List<LlmFetchDirective> out = new ArrayList<>();
-        Matcher m = DIRECTIVE_LINE.matcher(text);
-        while (m.find()) {
-            String dir = m.group(1).trim();
-            if (dir.isEmpty()) continue;
-            out.add(new LlmFetchDirective(dir));
+        String[] lines = text.split("\\r?\\n", -1);
+        int i = 0;
+
+        while (i < lines.length) {
+            String line = lines[i];
+            String trimmed = line.trim();
+
+            if (!trimmed.startsWith("[FETCH]")) {
+                i++;
+                continue;
+            }
+
+            String directive = trimmed.substring("[FETCH]".length()).trim();
+            if (directive.isEmpty()) {
+                i++;
+                continue;
+            }
+
+            String lower = directive.toLowerCase(Locale.ROOT);
+            boolean multiline = lower.startsWith("write:") || lower.startsWith("remember:");
+
+            if (multiline) {
+                StringBuilder content = new StringBuilder();
+                i++;
+                while (i < lines.length && !lines[i].trim().startsWith("[FETCH]")) {
+                    if (content.length() > 0) content.append('\n');
+                    content.append(lines[i]);
+                    i++;
+                }
+                if (content.length() > 0) {
+                    directive = directive + "\n" + content;
+                }
+            } else {
+                i++;
+            }
+
+            out.add(new LlmFetchDirective(directive));
         }
+
         return out;
     }
 }
