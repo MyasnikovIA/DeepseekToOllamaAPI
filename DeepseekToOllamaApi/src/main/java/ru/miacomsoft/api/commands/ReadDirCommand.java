@@ -17,14 +17,17 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге (рекурсивно)
- * и добавить их содержимое (с метаданными) в контекст чата.
+ * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге (рекурсивно).
+ * ОГРАНИЧЕНИЯ СНЯТЫ (зависит только от RAM и контекста LLM).
  */
 public class ReadDirCommand implements ContextExpander {
 
-    private static final long MAX_TOTAL_BYTES = 2L * 1024 * 1024; // 2 MB
-    private static final long MAX_PER_FILE_BYTES = 512L * 1024;   // 512 KB
-    private static final int  MAX_FILES = 100;
+    // Ограничения сняты (установлены максимальные значения)
+    private static final long MAX_TOTAL_BYTES = Long.MAX_VALUE;
+    private static final long MAX_PER_FILE_BYTES = Long.MAX_VALUE;
+    private static final int  MAX_FILES = Integer.MAX_VALUE;
+
+    private static final int UI_DISPLAY_LIMIT = 50; // Сколько файлов максимум показывать в чате
 
     @Override
     public boolean matches(String input) {
@@ -82,26 +85,35 @@ public class ReadDirCommand implements ContextExpander {
         if (files.isEmpty()) {
             throw new IOException("no text files in " + dir + " (recursively)");
         }
+
         if (files.size() > MAX_FILES) {
-            throw new IOException("too many files in directory tree: " + files.size()
-                    + " (max " + MAX_FILES + "). Please specify a narrower folder.");
+            throw new IOException("too many files in directory tree: " + files.size() + " (max " + MAX_FILES + ").");
         }
 
         RuntimeState.setLastReadDirectory(dir.toString());
 
-        // Выводим список загруженных файлов в чат (если есть sink)
+        // Выводим список загруженных файлов в чат
         if (sink != null) {
             sink.onOutput("📁 **Loaded files from** `" + dir + "` *(recursive)*:\n");
             long totalSize = 0;
+            int displayed = 0;
 
             for (Path f : files) {
                 String relPath = dir.relativize(f).toString().replace('\\', '/');
                 long sz = safeSize(f);
                 totalSize += sz;
-                sink.onOutput("- `" + relPath + "` (" + formatSize(sz) + ")\n");
+
+                // Ограничиваем вывод в UI, чтобы не повесить браузер
+                if (displayed < UI_DISPLAY_LIMIT) {
+                    sink.onOutput("- `" + relPath + "` (" + formatSize(sz) + ")\n");
+                    displayed++;
+                }
             }
 
-            // Сводная информация в конце
+            if (files.size() > UI_DISPLAY_LIMIT) {
+                sink.onOutput("- *... and " + (files.size() - UI_DISPLAY_LIMIT) + " more files*\n");
+            }
+
             sink.onOutput("\n📊 **Total:** " + files.size() + " file(s), " + formatSize(totalSize) + "\n\n");
         }
 
@@ -195,8 +207,8 @@ public class ReadDirCommand implements ContextExpander {
 
     @Override
     public String getDescription() {
-        return "Read all text files in a directory RECURSIVELY (up to 100 files, 512 KB each, 2 MB total) "
-                + "and inject them into the chat context. Shows the list of loaded files and total size in the chat. "
+        return "Read all text files in a directory RECURSIVELY and inject them into the chat context. "
+                + "Shows the list of loaded files and total size in the chat. "
                 + "Empty path = current working directory (see `cd:`).";
     }
 
