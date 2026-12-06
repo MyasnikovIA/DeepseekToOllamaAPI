@@ -35,27 +35,9 @@ import java.util.Locale;
  * где <name> — имя подключения из DbRegistry; после него — всё, что осталось,
  * считается SQL-текстом (включая переводы строк).
  *
- * Блок в контексте:
- *
- *   === SQL START ===
- *   connection: prod (postgresql)
- *   query: SELECT * FROM users LIMIT 10
- *   rows: 5
- *   elapsed_ms: 12
- *   --- columns ---
- *   id | name | email
- *   --- rows ---
- *   1 | Alice | a@x
- *   2 | Bob   | b@x
- *   === SQL END ===
- *
- * Для не-SELECT запросов:
- *   === SQL START ===
- *   connection: prod (postgresql)
- *   query: INSERT INTO users ...
- *   rows_affected: 1
- *   elapsed_ms: 8
- *   === SQL END ===
+ * Если подключение <name> не зарегистрировано — вместо короткой ошибки
+ * возвращается готовый рецепт: как создать подключение через db:add,
+ * memory:remember или config.json, с подставленным <name>.
  */
 public class SqlCommand implements ContextExpander {
 
@@ -80,7 +62,6 @@ public class SqlCommand implements ContextExpander {
 
     @Override
     public boolean allowedForLlm() {
-        // Разрешаем LLM вызывать sql: только если это включено в config.
         return AppConfig.current().allowLlmDb;
     }
 
@@ -88,7 +69,6 @@ public class SqlCommand implements ContextExpander {
     public String expand(String input) throws IOException {
         if (input == null) throw new IOException("empty input");
 
-        // Обрезаем префикс "sql:"
         String raw = input.substring(input.indexOf(':') + 1).trim();
         if (raw.isEmpty()) {
             throw new IOException("usage: `sql:<name> <SQL...>` — connection name followed "
@@ -96,7 +76,6 @@ public class SqlCommand implements ContextExpander {
                     + "List available connections with `db: list`.");
         }
 
-        // Имя подключения — первый whitespace-разделённый токен; остальное — SQL.
         int nameEnd = 0;
         while (nameEnd < raw.length() && !Character.isWhitespace(raw.charAt(nameEnd))) {
             nameEnd++;
@@ -111,14 +90,9 @@ public class SqlCommand implements ContextExpander {
 
         DbConnectionInfo info = DbRegistry.get(connName);
         if (info == null) {
-            String hint = DbRegistry.isEmpty()
-                    ? " (no connections registered — use `db: add ...` or config.json)"
-                    : " (known: " + String.join(", ", DbRegistry.list().stream()
-                    .map(c -> c.name).toList()) + ")";
-            throw new IOException("unknown connection `" + connName + "`" + hint);
+            throw new IOException(unknownConnectionHint(connName, sql));
         }
 
-        // readOnly: только для вызовов из LLM, и только если запись не разрешена.
         boolean fromLlm = isFromLlm();
         boolean readOnly = fromLlm && !AppConfig.current().allowLlmDbWrite;
 
@@ -145,9 +119,76 @@ public class SqlCommand implements ContextExpander {
         return "Execute a SQL query against a named database connection. The result is "
                 + "injected into the chat context as a structured `=== SQL START/END ===` "
                 + "block. Connection name must match one registered via config.json "
-                + "(`db_connections`) or command `db: add ...`. "
-                + "Read-only for LLM unless `allow_llm_db_write=true`. "
+                + "(`db_connections`), long-term memory (category=db_connection), "
+                + "or command `db: add ...`. Read-only for LLM unless `allow_llm_db_write=true`. "
                 + "Write freely for user-initiated queries.";
+    }
+
+    // ============================================================
+    //  Понятная подсказка при неизвестном подключении
+    // ============================================================
+
+    /**
+     * Возвращает многострочный текст, который увидит пользователь, если
+     * подключение <name> не найдено. Содержит:
+     *   - факт отсутствия;
+     *   - список уже известных подключений (если есть);
+     *   - готовые команды для создания (db:add / memory:remember / config.json);
+     *   - исходный запрос — чтобы после настройки его можно было повторить.
+     *
+     * Пример готового шаблона:
+     *   db: add test postgresql jdbc:postgresql://HOST:5432/DBNAME user=USER password=PASSWORD
+     */
+    private static String unknownConnectionHint(String connName, String sql) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("❌ Connection `").append(connName).append("` not found.\n");
+
+        List<DbConnectionInfo> known = DbRegistry.list();
+        if (known.isEmpty()) {
+            sb.append("No database connections are registered.\n");
+        } else {
+            sb.append("Known connections: ");
+            for (int i = 0; i < known.size(); i++) {
+                if (i > 0) sb.append(", ");
+                DbConnectionInfo c = known.get(i);
+                sb.append(c.name).append(" (").append(c.source == null || c.source.isBlank()
+                        ? "?" : c.source).append(")");
+            }
+            sb.append("\n");
+        }
+
+        sb.append("\n**How to create it** (pick one):\n");
+        sb.append("\n1) Session-only (gone after restart):\n");
+        sb.append("   `db: add ").append(connName)
+                .append(" postgresql jdbc:postgresql://HOST:5432/DBNAME user=USER password=PASSWORD`\n");
+        sb.append("   _(replace postgresql/jdbc:postgresql://… with your driver and JDBC URL — ")
+                .append("oracle, sqlite, or `\"\"` to auto-detect)._ \n");
+
+        sb.append("\n2) Persistent (survives restarts — recommended):\n");
+        sb.append("   `memory: remember ").append(connName)
+                .append(" db_connection = jdbc:postgresql://HOST:5432/DBNAME user=USER password=PASSWORD`\n");
+        sb.append("   _(stored in SQLite memory; auto-registered in DbRegistry on each start)._ \n");
+
+        sb.append("\n3) In config.json, under `\"db_connections\"`:\n");
+        sb.append("   ```jsonc\n");
+        sb.append("   { \"name\": \"").append(connName).append("\",\n");
+        sb.append("     \"type\": \"postgresql\",\n");
+        sb.append("     \"url\": \"jdbc:postgresql://HOST:5432/DBNAME\",\n");
+        sb.append("     \"user\": \"USER\",\n");
+        sb.append("     \"password\": \"PASSWORD\" }\n");
+        sb.append("   ```\n");
+        sb.append("   Apply without restart: `config: reload`.\n");
+
+        sb.append("\n**After registration**, verify with:\n");
+        sb.append("   `db: test ").append(connName).append("`\n");
+        sb.append("   `db: list`\n");
+        sb.append("   `db: info ").append(connName).append("`\n");
+
+        sb.append("\nThen re-run the original query:\n");
+        sb.append("   `sql: ").append(connName).append(" ")
+                .append(oneLine(sql, 200)).append("`\n");
+
+        return sb.toString();
     }
 
     // ============================================================

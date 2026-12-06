@@ -339,14 +339,16 @@ public final class MemoryService {
 
         String url = null;
         for (String t : tokens) {
-            if (t.toLowerCase(Locale.ROOT).startsWith("jdbc:")) {
+            String lower = t.toLowerCase(Locale.ROOT);
+            // Ищем либо jdbc:, либо любой URI-формат (scheme://)
+            if (lower.startsWith("jdbc:") || lower.contains("://")) {
                 url = t;
                 break;
             }
         }
         if (url == null) {
             Log.warn(LogSubsystem.RUNTIME,
-                    "auto-register db_connection skipped: no 'jdbc:' URL found for key='"
+                    "auto-register db_connection skipped: no 'jdbc:' or 'scheme://' URL found for key='"
                             + key + "' value=" + truncate(value, 200));
             return false;
         }
@@ -371,9 +373,11 @@ public final class MemoryService {
             }
         }
 
+        // Конструктор DbConnectionInfo сам распарсит URI и достанет user/pass, если они были в URL
         DbConnectionInfo info = new DbConnectionInfo(
                 key, type, url, user, password,
                 source == null ? "memory" : source);
+
         if (!info.isValid()) {
             Log.warn(LogSubsystem.RUNTIME,
                     "auto-register db_connection skipped: invalid info for key='" + key + "'");
@@ -384,9 +388,9 @@ public final class MemoryService {
         DbRegistry.put(info);
 
         Log.info(LogSubsystem.RUNTIME, "auto-registered db connection from memory: name='"
-                + key + "' type=" + info.effectiveType() + " url=" + url
-                + (user.isEmpty() ? "" : " user=" + user)
-                + (password.isEmpty() ? "" : " password=<set>")
+                + key + "' type=" + info.effectiveType() + " url=" + info.url
+                + (info.user.isEmpty() ? "" : " user=" + info.user)
+                + (info.password.isEmpty() ? "" : " password=<set>")
                 + (existed ? " (updated)" : ""));
         return true;
     }
