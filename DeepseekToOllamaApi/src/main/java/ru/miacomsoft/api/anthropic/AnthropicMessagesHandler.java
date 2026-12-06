@@ -47,6 +47,41 @@ public final class AnthropicMessagesHandler {
         }
 
         String lastUserText = AnthropicInputParser.getLastUserText(req);
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
+
+        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД (model:list, db:list, ddl:, frm:, и т.д.) ===
+        if (!visiblePath && lastUserText != null) {
+            if (CommandRouter.tryExecute(ex, lastUserText)) {
+                return;
+            }
+        }
+
+        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (sql:, recall:, и т.д.) ===
+        if (!visiblePath && lastUserText != null) {
+            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+            if (exp != null && exp.isTerminal(lastUserText)) {
+                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+                ex.getResponseHeaders().set("Connection", "keep-alive");
+                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+                ex.sendResponseHeaders(200, 0);
+                OutputStream os = ex.getResponseBody();
+                SseWriter sse = new SseWriter(os);
+                sse.startMessage(AnthropicModelResolver.resolve(req).requested());
+                try {
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
+                    if (expanded != null) {
+                        sse.textDelta(expanded);
+                    }
+                    sse.finish("end_turn");
+                } catch (Exception e) {
+                    sse.fail("context expansion failed: " + e.getMessage());
+                }
+                return; // Завершаем, LLM не вызывается
+            }
+        }
+
+        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ ===
         AnthropicModelResolver.ResolvedModel model = AnthropicModelResolver.resolve(req);
 
         JSONArray tools = AnthropicTools.sanitize(req.optJSONArray("tools"));
@@ -54,33 +89,7 @@ public final class AnthropicMessagesHandler {
         tools = MemoryTools.maybeInject(tools, "anthropic");
         boolean isToolMode = tools != null && tools.length() > 0;
 
-        // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
-        // Выполняется ДО любых проверок visiblePath
-        ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
-        if (exp != null && exp.isTerminal(lastUserText)) {
-            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
-            ex.getResponseHeaders().set("Cache-Control", "no-cache");
-            ex.getResponseHeaders().set("Connection", "keep-alive");
-            ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-            ex.sendResponseHeaders(200, 0);
-            OutputStream os = ex.getResponseBody();
-            SseWriter sse = new SseWriter(os);
-            sse.startMessage(model.requested());
-            try {
-                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
-                if (expanded != null) {
-                    sse.textDelta(expanded);
-                }
-                sse.finish("end_turn");
-            } catch (Exception e) {
-                sse.fail("context expansion failed: " + e.getMessage());
-            }
-            return; // Завершаем запрос, LLM не вызывается
-        }
-        // ==================================================
-
-        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
-
+        // === 4. РАСШИРЕНИЕ КОНТЕКСТА ===
         if (!visiblePath && lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -97,10 +106,6 @@ public final class AnthropicMessagesHandler {
                 Http.writeError(ex, 400, "context expansion failed: " + e.getMessage());
                 return;
             }
-        }
-
-        if (!visiblePath && lastUserText != null && CommandRouter.tryExecute(ex, lastUserText)) {
-            return;
         }
 
         if (AnthropicModelResolver.isEmbeddingModel(model.resolved())

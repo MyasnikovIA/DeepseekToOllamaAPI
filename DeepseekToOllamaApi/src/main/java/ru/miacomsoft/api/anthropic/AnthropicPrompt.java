@@ -212,6 +212,26 @@ public final class AnthropicPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
+        // ============================================================
+        //  НОВЫЙ БЛОК: ПРАВИЛА ПРО КОМАНДЫ И ФАЙЛЫ
+        // ============================================================
+        sb.append("\nCOMMANDS VS EXPANDERS — CRITICAL:\n");
+        sb.append("  • `ddl:`, `db:`, `frm:`, `model:` are STANDALONE COMMANDS. They CANNOT be\n");
+        sb.append("    used inside `[FETCH]`. If you need to run them, just output the command\n");
+        sb.append("    on its own line (without `[FETCH]`), or ask the user to run it.\n");
+        sb.append("  • `[FETCH]` is ONLY for expanders: read:, readdir:, show:, grep:, curl:, sql:,\n");
+        sb.append("    exec:, recall:, remember:.\n");
+
+        sb.append("\nLOCAL FILES VS DATABASE OBJECTS — CRITICAL:\n");
+        sb.append("  • `ddl:` is used ONLY for DATABASE objects (Tables, Views, Packages, Functions).\n");
+        sb.append("  • Local files with extensions `.frm`, `.xml`, `.txt`, `.java` etc. are NOT\n");
+        sb.append("    database objects. You CANNOT get DDL for them.\n");
+        sb.append("  • To view a local file, use `[FETCH] show:<path>` or `[FETCH] read:<path>`.\n");
+        sb.append("  • If the content of a file is ALREADY present in the chat history (e.g. you\n");
+        sb.append("    already ran `[FETCH] show:...` for it), analyze it DIRECTLY. Do NOT try to\n");
+        sb.append("    fetch it again or fetch its DDL.\n");
+        // ============================================================
+
         sb.append("\nDO NOT HALLUCINATE OR INVENT DATA — CRITICAL:\n");
         sb.append("  If the user asks for data (e.g. \"show the first 3 records\", \"list all users\"),\n");
         sb.append("  and that data is NOT already present in the chat history, you CANNOT answer\n");
@@ -237,21 +257,6 @@ public final class AnthropicPrompt {
         sb.append("  4. If the user asks for a column that is not in the TABLE DDL, but IS in the\n");
         sb.append("     VIEW DDL — query the VIEW, not the TABLE.\n");
 
-        sb.append("\nEXECUTABLE SQL FORMATTING — CRITICAL:\n");
-        sb.append("  When you provide an SQL query for the user to execute, you MUST format it as a\n");
-        sb.append("  ready-to-run proxy command inside a ```text block (NOT ```sql). The FIRST LINE\n");
-        sb.append("  must be `sql:").append(conn).append(" <SQL_QUERY>` — with the ACTUAL connection\n");
-        sb.append("  name `").append(conn).append("`, NOT a placeholder. The user can then copy\n");
-        sb.append("  the whole block and paste it into the chat to execute it.\n");
-        sb.append("  Example:\n");
-        sb.append("  ```text\n");
-        sb.append("  sql:").append(conn).append(" ").append(firstRowsExample(dialect)).append("\n");
-        sb.append("  ```\n");
-        sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
-        sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
-        sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
-        sb.append("  DO NOT INCLUDE ANY SQL COMMENTS (`--` or `/* */`) IN THE GENERATED QUERY.\n");
-
         sb.append("\nSQL DIALECT RULES — CRITICAL:\n");
         sb.append(dialectRules(dialect)).append("\n");
 
@@ -268,6 +273,7 @@ public final class AnthropicPrompt {
         sb.append("  Do NOT wrap the SQL in extra quotes, `$` prompts, or leading spaces —\n");
         sb.append("  the block must be copy-pasteable AS-IS. The SQL itself must NOT be\n");
         sb.append("  wrapped in `\"` or `'` characters. Do NOT use ```sql markdown.\n");
+        sb.append("  DO NOT INCLUDE ANY SQL COMMENTS (`--` or `/* */`) IN THE GENERATED QUERY.\n");
 
         if (!cfg.allowLlmDbWrite) {
             sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")

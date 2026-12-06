@@ -60,6 +60,49 @@ public final class OpenAIChatHandler {
         }
 
         String lastUserText = getLastUserText(req);
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
+
+        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД (model:list, db:list, ddl:, frm:, и т.д.) ===
+        if (!visiblePath && lastUserText != null) {
+            SseWriter.setOpenAIMode(true);
+            try {
+                if (CommandRouter.tryExecute(ex, lastUserText)) {
+                    return;
+                }
+            } finally {
+                SseWriter.clearOpenAIMode();
+            }
+        }
+
+        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (sql:, recall:, и т.д.) ===
+        if (!visiblePath && lastUserText != null) {
+            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+            if (exp != null && exp.isTerminal(lastUserText)) {
+                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+                ex.getResponseHeaders().set("Connection", "keep-alive");
+                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+                ex.sendResponseHeaders(200, 0);
+                OutputStream os = ex.getResponseBody();
+                SseWriter sse = new SseWriter(os);
+                SseWriter.setOpenAIMode(true);
+                sse.startMessage(RuntimeState.getActiveModel());
+                try {
+                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
+                    if (expanded != null) {
+                        sse.textDelta(expanded);
+                    }
+                    sse.finish("end_turn");
+                } catch (Exception e) {
+                    sse.fail("context expansion failed: " + e.getMessage());
+                } finally {
+                    SseWriter.clearOpenAIMode();
+                }
+                return; // Завершаем, LLM не вызывается
+            }
+        }
+
+        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ (теперь она не будет перезаписывать стейт при выполнении команд) ===
         ResolvedModel model = resolveRequestedModel(req);
 
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
@@ -67,36 +110,7 @@ public final class OpenAIChatHandler {
         tools = MemoryTools.maybeInject(tools, "openai");
         boolean isToolMode = tools != null && tools.length() > 0;
 
-        // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
-        // Выполняется ДО любых проверок visiblePath
-        ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
-        if (exp != null && exp.isTerminal(lastUserText)) {
-            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
-            ex.getResponseHeaders().set("Cache-Control", "no-cache");
-            ex.getResponseHeaders().set("Connection", "keep-alive");
-            ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-            ex.sendResponseHeaders(200, 0);
-            OutputStream os = ex.getResponseBody();
-            SseWriter sse = new SseWriter(os);
-            SseWriter.setOpenAIMode(true);
-            sse.startMessage(model.requested());
-            try {
-                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
-                if (expanded != null) {
-                    sse.textDelta(expanded);
-                }
-                sse.finish("end_turn");
-            } catch (Exception e) {
-                sse.fail("context expansion failed: " + e.getMessage());
-            } finally {
-                SseWriter.clearOpenAIMode();
-            }
-            return; // Завершаем запрос, LLM не вызывается
-        }
-        // ==================================================
-
-        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
-
+        // === 4. РАСШИРЕНИЕ КОНТЕКСТА (read:, readdir:, curl:) ===
         if (!visiblePath && lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -112,17 +126,6 @@ public final class OpenAIChatHandler {
             } catch (IOException e) {
                 Http.writeError(ex, 400, "context expansion failed: " + e.getMessage());
                 return;
-            }
-        }
-
-        if (!visiblePath && lastUserText != null) {
-            SseWriter.setOpenAIMode(true);
-            try {
-                if (CommandRouter.tryExecute(ex, lastUserText)) {
-                    return;
-                }
-            } finally {
-                SseWriter.clearOpenAIMode();
             }
         }
 
@@ -255,7 +258,8 @@ public final class OpenAIChatHandler {
     }
 
     // ============================================================
-    //  Вспомогательные методы
+    //  Вспомогательные методы (sanitizeTools, maybeInjectDbTool, replaceLastUserContent, resolveRequestedModel, findAutoAlias, getCachedModels, getLastUserText)
+    //  остаются БЕЗ ИЗМЕНЕНИЙ
     // ============================================================
 
     private static JSONArray sanitizeTools(JSONArray originalTools) {
