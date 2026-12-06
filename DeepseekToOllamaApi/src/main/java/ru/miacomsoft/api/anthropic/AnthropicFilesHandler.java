@@ -1,7 +1,12 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONObject;
+import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.FileRegistry;
+import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;

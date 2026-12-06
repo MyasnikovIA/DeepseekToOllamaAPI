@@ -1,9 +1,8 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
-import ru.miacomsoft.api.CommandExecutor;
-import ru.miacomsoft.api.Http;
-import ru.miacomsoft.api.SseWriter;
+import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;
 import java.io.OutputStream;

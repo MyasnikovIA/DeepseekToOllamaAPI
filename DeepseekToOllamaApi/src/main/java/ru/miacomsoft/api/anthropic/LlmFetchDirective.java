@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
 
 import java.util.ArrayList;
 import java.util.Collections;

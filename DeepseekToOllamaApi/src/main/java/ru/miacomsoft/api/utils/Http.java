@@ -1,13 +1,16 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONObject;
+import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.Auth;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+
 
 public final class Http {
 
@@ -28,7 +31,7 @@ public final class Http {
      *   - невалидный / отсутствующий ключ → 401 и false;
      *   - иначе → true, обработчик продолжает работу.
      */
-    static boolean gate(HttpExchange ex) throws IOException {
+    public static boolean gate(HttpExchange ex) throws IOException {
         if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
             emptyOk(ex);
             return false;
@@ -40,12 +43,12 @@ public final class Http {
         return false;
     }
 
-    static void emptyOk(HttpExchange ex) throws IOException {
+    public static void emptyOk(HttpExchange ex) throws IOException {
         ex.sendResponseHeaders(204, -1);
         ex.close();
     }
 
-    static void writeJson(HttpExchange ex, int status, JSONObject obj) throws IOException {
+    public static void writeJson(HttpExchange ex, int status, JSONObject obj) throws IOException {
         byte[] b = obj.toString().getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         ex.sendResponseHeaders(status, b.length);
@@ -55,7 +58,7 @@ public final class Http {
         ex.close();
     }
 
-    static void writeError(HttpExchange ex, int status, String msg) throws IOException {
+    public static void writeError(HttpExchange ex, int status, String msg) throws IOException {
         JSONObject inner = new JSONObject();
         inner.put("message", msg == null ? "error" : msg);
         JSONObject o = new JSONObject();
@@ -63,7 +66,7 @@ public final class Http {
         writeJson(ex, status, o);
     }
 
-    static String readBody(InputStream is, long limit) throws IOException {
+    public static String readBody(InputStream is, long limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         long total = 0;

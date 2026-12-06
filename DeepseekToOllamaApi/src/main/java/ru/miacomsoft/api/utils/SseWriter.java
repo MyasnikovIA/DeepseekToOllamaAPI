@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -57,10 +57,6 @@ public class SseWriter {
         }
     }
 
-    /**
-     * Отправляет валидное Anthropic-событие ping, чтобы клиент не обрывал соединение
-     * по таймауту, пока модель на сервере Ollama загружается или генерирует первые токены.
-     */
     public void ping() {
         if (closed) return;
         synchronized (lock) {
@@ -138,7 +134,6 @@ public class SseWriter {
         }
 
         if (isOpenAI.get()) {
-            // OpenAI path (без изменений)
             JSONObject delta = new JSONObject().put("content", text);
             JSONObject choice = new JSONObject().put("index", 0).put("delta", delta)
                     .put("finish_reason", JSONObject.NULL);

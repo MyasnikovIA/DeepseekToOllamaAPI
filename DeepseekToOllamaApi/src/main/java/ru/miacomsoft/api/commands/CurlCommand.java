@@ -1,8 +1,7 @@
 package ru.miacomsoft.api.commands;
 
-import ru.miacomsoft.api.CommandExecutor;
-import ru.miacomsoft.api.Log;
-import ru.miacomsoft.api.LogSubsystem;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 import ru.miacomsoft.api.RuntimeState;
 
 import java.io.ByteArrayOutputStream;

@@ -2,6 +2,9 @@ package ru.miacomsoft.api;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -41,10 +44,6 @@ public final class OllamaClient {
         public String family;
         public boolean isEmbedding;
     }
-
-    // ============================================================
-    //  GET /api/tags
-    // ============================================================
 
     public static JSONObject tags() throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder()
@@ -96,10 +95,6 @@ public final class OllamaClient {
         return list;
     }
 
-    // ============================================================
-    //  POST /api/embed (или /api/embeddings)
-    // ============================================================
-
     public static JSONArray embed(String model, String text) throws IOException, InterruptedException {
         JSONObject body = new JSONObject();
         body.put("model", model);
@@ -144,10 +139,6 @@ public final class OllamaClient {
         throw new IOException("Failed to parse embeddings response: " + resp.body());
     }
 
-    // ============================================================
-    //  POST /api/chat — стриминг
-    // ============================================================
-
     interface StreamHandler {
         void onLine(String line);
         void onEnd();
@@ -178,7 +169,6 @@ public final class OllamaClient {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    // Если клиент (Hermes) отключился — прекращаем чтение и закрываем соединение с Ollama
                     if (isCancelled != null && isCancelled.getAsBoolean()) {
                         Log.info(LogSubsystem.OLLAMA, "Ollama stream cancelled by client");
                         break;

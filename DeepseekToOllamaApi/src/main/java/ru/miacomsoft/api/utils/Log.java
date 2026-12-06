@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReferenceArray;

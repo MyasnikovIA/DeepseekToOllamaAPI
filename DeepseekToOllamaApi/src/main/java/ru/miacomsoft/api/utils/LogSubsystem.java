@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 /**
  * Подсистемы, для которых можно независимо управлять уровнем логирования

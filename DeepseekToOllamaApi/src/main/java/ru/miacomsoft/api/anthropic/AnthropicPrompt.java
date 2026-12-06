@@ -1,44 +1,22 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
+
+import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.RuntimeState;
 
 /**
- * Системный промпт.
- * Часть 18: Блок TOOL_MODE_HINT теперь генерируется динамически
- * и содержит явное указание на операционную систему с примерами.
+ * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые
+ * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep: для запроса
+ * дополнительного контекста перед ответом.
+ *
+ * Используется, когда клиент НЕ передаёт tools[] (то есть не просит
+ * нативные JSON tool-calls — см. HermesPrompt в пакете hermes).
+ *
+ * Весь видимый текст протокола (HEADER, VISIBLE_BASE, EXEC_BLOCK,
+ * WHEN_TO_USE, PATHS, EXAMPLES) и osBlock() живут здесь, в anthropic-пакете.
  */
-public final class SystemPrompt {
+public final class AnthropicPrompt {
 
     public static final String FETCH_PROTOCOL_MARKER = "[FETCH-PROTOCOL]";
-
-    private static String toolModeHint() {
-        String os = System.getProperty("os.name", "").toLowerCase();
-        boolean isWin = os.contains("win");
-        String osName = System.getProperty("os.name", "?");
-
-        String ex1 = isWin
-                ? "{\"tool\": \"execute_command\", \"args\": [\"dir\", \"C:\\\\!del\"]}"
-                : "{\"tool\": \"execute_command\", \"args\": [\"ls\", \"-la\", \"/tmp\"]}";
-        String ex2 = isWin
-                ? "{\"tool\": \"list_directory\", \"args\": {\"path\": \"C:\\\\!del\"}}"
-                : "{\"tool\": \"list_directory\", \"args\": {\"path\": \"/tmp\"}}";
-
-        return String.join("\n",
-                "",
-                "[SYSTEM INSTRUCTION: TOOL MODE]",
-                "You have native access to tools (JSON tool calls).",
-                "1. STOP OVERTHINKING. Do NOT write long paragraphs debating if a path exists or how to change directories.",
-                "2. You DO NOT need to 'cd' or 'enter' a directory. Pass the absolute path directly to the tool.",
-                "3. DO NOT reject paths with unusual characters (like '!', '-', or spaces).",
-                "4. If the user asks to use a specific shell command (like `dir`, `ls`, `cat`), use the `execute_command` tool.",
-                "5. ALWAYS emit the tool call at the VERY BEGINNING of your response, not at the end of your thinking process.",
-                "",
-                "OPERATING SYSTEM: " + osName,
-                isWin ? "You are on WINDOWS. Use Windows commands: dir, type, cd, where."
-                        : "You are on UNIX. Use Unix commands: ls, cat, cd, which.",
-                "Example for listing files:",
-                ex1,
-                "or",
-                ex2);
-    }
 
     private static final String HEADER = String.join("\n",
             "[FETCH-PROTOCOL]",
@@ -84,7 +62,60 @@ public final class SystemPrompt {
             "     • exec: (if available) — when you need to inspect runtime state.",
             "     • If you just need to list files, use `exec:dir <path>` (Windows) or `exec:ls -la <path>` (Unix).");
 
-    static String osBlock() {
+    private static final String PATHS = String.join("\n",
+            "",
+            "Path rules for read:/readdir:/show:/grep:",
+            "  • `path` or `./path` — relative to the working directory.",
+            "  • `~/path` — relative to the user home.",
+            "  • `/abs/path` or `C:\\\\abs\\\\path` — absolute.",
+            "  • `@path` — relative to the directory of the LAST read file.");
+
+    private static final String EXAMPLES = String.join("\n",
+            "",
+            "Examples:",
+            "  [FETCH] read:@../config/settings.xml",
+            "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
+            "  [FETCH] show:@../config/settings.xml",
+            "",
+            "If you do not need additional context, answer normally and do NOT emit any",
+            "[FETCH] directives.",
+            "[/FETCH-PROTOCOL]");
+
+    private AnthropicPrompt() {}
+
+    /** true, если system-промпт уже содержит [FETCH-PROTOCOL] — повторно не вставляем. */
+    public static boolean alreadyInjected(String systemText) {
+        return systemText != null && systemText.contains(FETCH_PROTOCOL_MARKER);
+    }
+
+    /**
+     * Возвращает original + блок [FETCH-PROTOCOL], если allow_llm_fetch=true.
+     * Если original уже содержит маркер — возвращает original без изменений.
+     */
+    public static String fetchProtocol(String original) {
+        AppConfig cfg = AppConfig.current();
+        String base = original == null ? "" : original.trim();
+
+        if (!cfg.allowLlmFetch) return base;
+        if (alreadyInjected(original)) return original;
+
+        StringBuilder protocol = new StringBuilder();
+        protocol.append(HEADER);
+        protocol.append("\n").append(VISIBLE_BASE);
+        if (cfg.allowLlmExec) {
+            protocol.append("\n").append(EXEC_BLOCK);
+            protocol.append("\n").append(osBlock());
+        }
+        protocol.append("\n").append(WHEN_TO_USE);
+        protocol.append("\n").append(PATHS);
+        protocol.append("\n").append(EXAMPLES);
+
+        if (base.isEmpty()) return protocol.toString();
+        return base + "\n\n" + protocol;
+    }
+
+    /** Блок SHELL ENVIRONMENT — только для fetch-protocol (в tool-mode свой формат). */
+    private static String osBlock() {
         String os = System.getProperty("os.name", "").toLowerCase();
         String osName = System.getProperty("os.name", "?");
         String wd = RuntimeState.getWorkingDirectory();
@@ -113,56 +144,5 @@ public final class SystemPrompt {
             sb.append("    ✓  exec:cat /etc/os-release\n");
         }
         return sb.toString();
-    }
-
-    private static final String PATHS = String.join("\n",
-            "",
-            "Path rules for read:/readdir:/show:/grep:",
-            "  • `path` or `./path` — relative to the working directory.",
-            "  • `~/path` — relative to the user home.",
-            "  • `/abs/path` or `C:\\\\abs\\\\path` — absolute.",
-            "  • `@path` — relative to the directory of the LAST read file.");
-
-    private static final String EXAMPLES = String.join("\n",
-            "",
-            "Examples:",
-            "  [FETCH] read:@../config/settings.xml",
-            "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
-            "  [FETCH] show:@../config/settings.xml",
-            "",
-            "If you do not need additional context, answer normally and do NOT emit any",
-            "[FETCH] directives.",
-            "[/FETCH-PROTOCOL]");
-
-    private SystemPrompt() {}
-
-    public static boolean alreadyInjected(String systemText) {
-        return systemText != null && systemText.contains(FETCH_PROTOCOL_MARKER);
-    }
-
-    public static String withFetchProtocol(String original, boolean isToolMode) {
-        AppConfig cfg = AppConfig.current();
-        String base = original == null ? "" : original.trim();
-
-        if (isToolMode) {
-            return base + "\n\n" + toolModeHint();
-        }
-
-        if (!cfg.allowLlmFetch) return base;
-        if (alreadyInjected(original)) return original;
-
-        StringBuilder protocol = new StringBuilder();
-        protocol.append(HEADER);
-        protocol.append("\n").append(VISIBLE_BASE);
-        if (cfg.allowLlmExec) {
-            protocol.append("\n").append(EXEC_BLOCK);
-            protocol.append("\n").append(osBlock());
-        }
-        protocol.append("\n").append(WHEN_TO_USE);
-        protocol.append("\n").append(PATHS);
-        protocol.append("\n").append(EXAMPLES);
-
-        if (base.isEmpty()) return protocol.toString();
-        return base + "\n\n" + protocol;
     }
 }

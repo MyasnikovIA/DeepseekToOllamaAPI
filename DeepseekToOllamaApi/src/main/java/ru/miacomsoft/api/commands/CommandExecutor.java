@@ -1,4 +1,8 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.commands;
+
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
+import ru.miacomsoft.api.RuntimeState;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -56,11 +60,6 @@ public class CommandExecutor {
     private static final long PENDING_TTL_MS = 5L * 60L * 1000L;
     private static final int MAX_CAPTURE_CHARS = 1_000_000;
 
-    /**
-     * Кодировка консольного вывода на Windows, определённая один раз через `chcp`.
-     * Для русской Windows обычно cp866 (OEM) или cp1251 (ANSI). Если пользователь
-     * переключил консоль на UTF-8 (chcp 65001), будет UTF-8.
-     */
     private static volatile Charset WINDOWS_CHARSET = null;
 
     private static final class PendingSession {
@@ -78,10 +77,6 @@ public class CommandExecutor {
         return System.getProperty("os.name").toLowerCase().contains("win");
     }
 
-    /**
-     * Возвращает актуальную charset консольного вывода на Windows.
-     * Кэшируется после первого вызова. На non-Windows — UTF-8.
-     */
     public static Charset getWindowsCharset() {
         if (!isWindows()) return StandardCharsets.UTF_8;
         Charset cs = WINDOWS_CHARSET;
@@ -96,8 +91,6 @@ public class CommandExecutor {
                         .start();
                 byte[] raw = p.getInputStream().readAllBytes();
                 p.waitFor(2, TimeUnit.SECONDS);
-                // chcp пишет в OEM-кодировке, но цифры кодовой страницы — ASCII.
-                // Читаем как ISO-8859-1, чтобы не терять байты.
                 String text = new String(raw, StandardCharsets.ISO_8859_1);
                 Matcher m = Pattern.compile("(\\d{3,5})").matcher(text);
                 if (m.find()) {
@@ -114,7 +107,6 @@ public class CommandExecutor {
             }
 
             if (detected == null) {
-                // Fallback: типичные кодировки русской Windows.
                 try { detected = Charset.forName("cp866"); }
                 catch (Exception e) {
                     try { detected = Charset.forName("cp1251"); }
@@ -202,17 +194,11 @@ public class CommandExecutor {
                 ps.shellMode && !exitRequested, callback, isCancelled);
     }
 
-    // ============================================================
-    //  Терминальный путь (sh: / cmd:)
-    // ============================================================
-
     public static void execute(String command, long timeoutSeconds, OutputCallback callback, BooleanSupplier isCancelled) {
         List<String> cmdList;
         Charset cs;
 
         if (isWindows()) {
-            // Без "chcp 65001 >nul &": chcp не влияет на redirected stdout,
-            // а реальная кодировка определяется через getWindowsCharset().
             cmdList = List.of("cmd.exe", "/c", command);
             cs = getWindowsCharset();
         } else {
@@ -328,10 +314,6 @@ public class CommandExecutor {
             callback.onOutput("\n[waiting for input... type /cancel to abort]\n");
         }
     }
-
-    // ============================================================
-    //  Неинтерактивный захват (exec:)
-    // ============================================================
 
     public static CaptureResult executeCapture(String command, long timeoutSeconds) {
         return executeCapture(command, timeoutSeconds, null);

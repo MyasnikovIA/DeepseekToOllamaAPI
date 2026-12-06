@@ -1,4 +1,4 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.utils;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -12,10 +12,6 @@ import java.util.regex.Pattern;
 /**
  * Утилита для загрузки контента по URL.
  * Поддерживает текст (включая HTML, с вырезанием тегов) и изображения (конвертирует в BASE64).
- *
- * Диагностика — на уровне DEBUG (LogSubsystem.URL). По умолчанию INFO,
- * поэтому ничего лишнего в консоли не появляется. Включить:
- *   log: debug url
  */
 public final class UrlFetcher {
 

@@ -1,9 +1,20 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.AppConfig;
+import ru.miacomsoft.api.FetchOrchestrator;
+import ru.miacomsoft.api.FileRegistry;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
+import ru.miacomsoft.api.OllamaClient;
+import ru.miacomsoft.api.RuntimeState;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.hermes.HermesPrompt;
+import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.utils.SseWriter;
+import ru.miacomsoft.api.utils.UrlFetcher;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -168,7 +179,9 @@ public final class AnthropicMessagesHandler {
                     think,
                     sse,
                     sse::isClosed,
-                    visiblePath);
+                    visiblePath,
+                    new AnthropicDirectiveExtractor() // Передаем экстрактор для Anthropic
+            );
             Log.info(LogSubsystem.MSG, "orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
                     + ", error=" + (res.error == null ? "<none>" : res.error));
@@ -207,7 +220,6 @@ public final class AnthropicMessagesHandler {
                 continue;
             }
 
-            // Убеждаемся, что parameters - это валидный объект
             Object paramsObj = fn.opt("parameters");
             if (!(paramsObj instanceof JSONObject)) {
                 JSONObject params = new JSONObject();
@@ -363,10 +375,6 @@ public final class AnthropicMessagesHandler {
         return name.equals(RuntimeState.getActiveModel()) && RuntimeState.isEmbeddingMode();
     }
 
-    private static String toAnthropicStopReason(String ollamaReason) {
-        return "length".equals(ollamaReason) ? "max_tokens" : "end_turn";
-    }
-
     private static void handleEmbedding(HttpExchange ex, ResolvedModel model, String text) throws IOException {
         Log.info(LogSubsystem.EMBED, "Generating vector for text length=" + text.length()
                 + " using model=" + model.resolved());
@@ -464,7 +472,11 @@ public final class AnthropicMessagesHandler {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) throw new InvalidRequest("missing 'messages'");
 
-        String systemText = SystemPrompt.withFetchProtocol(req.optString("system", "").trim(), isToolMode);
+        // ВЫЗОВ ПРОМПТА НАПРЯМУЮ
+        String systemText = isToolMode
+                ? HermesPrompt.withToolMode(req.optString("system", "").trim())
+                : AnthropicPrompt.fetchProtocol(req.optString("system", "").trim());
+
         String latestReminder = req.optString("latest_reminder", "").trim();
 
         List<JSONObject> history = new ArrayList<>();

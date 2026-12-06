@@ -1,7 +1,8 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.commands.CommandExecutor;
 
 import java.util.ArrayList;
 import java.util.List;

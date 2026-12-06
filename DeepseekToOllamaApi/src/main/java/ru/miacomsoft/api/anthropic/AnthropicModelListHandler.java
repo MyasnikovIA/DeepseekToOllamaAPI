@@ -1,8 +1,10 @@
-package ru.miacomsoft.api;
+package ru.miacomsoft.api.anthropic;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.OllamaClient;
 
 import java.io.IOException;
 import java.util.List;
@@ -14,7 +16,7 @@ import java.util.Locale;
  * Возвращает список всех моделей, установленных в Ollama, в формате
  * Anthropic Models API.
  *
- * Часть 13: в поля "id" и "display_name" добавлен размер модели в ГБ.
+ * В поля "id" и "display_name" добавлен размер модели в ГБ.
  * Например: "qwen3.6:27b (16.2 GB)".
  * При получении запроса этот суффикс будет отрезан.
  */

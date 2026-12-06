@@ -1,7 +1,6 @@
 package ru.miacomsoft.api.commands;
 
 import ru.miacomsoft.api.AppConfig;
-import ru.miacomsoft.api.CommandExecutor;
 import ru.miacomsoft.api.RuntimeState;
 
 import java.io.IOException;

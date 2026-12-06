@@ -3,6 +3,10 @@ package ru.miacomsoft.api;
 import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.anthropic.AnthropicRouter;
+import ru.miacomsoft.api.hermes.HermesRouter;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -37,7 +41,10 @@ public class Main {
 
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
+
         AnthropicRouter.register(server);
+        HermesRouter.register(server);
+
         server.start();
 
         Log.info(LogSubsystem.SERVER, "ready");

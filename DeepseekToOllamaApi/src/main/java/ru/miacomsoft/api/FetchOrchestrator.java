@@ -2,13 +2,15 @@ package ru.miacomsoft.api;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.api.anthropic.LlmDirectiveExtractor;
+import ru.miacomsoft.api.anthropic.LlmFetchDirective;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
+import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 public final class FetchOrchestrator {
@@ -35,9 +37,10 @@ public final class FetchOrchestrator {
             String displayModel,
             boolean think,
             SseWriter sse,
-            BooleanSupplier isClosed
+            BooleanSupplier isClosed,
+            LlmDirectiveExtractor extractor
     ) {
-        return run(initialMessages, tools, ollamaModel, displayModel, think, sse, isClosed, false);
+        return run(initialMessages, tools, ollamaModel, displayModel, think, sse, isClosed, false, extractor);
     }
 
     public static Result run(
@@ -48,7 +51,8 @@ public final class FetchOrchestrator {
             boolean think,
             SseWriter sse,
             BooleanSupplier isClosed,
-            boolean preStarted
+            boolean preStarted,
+            LlmDirectiveExtractor extractor
     ) {
         AppConfig cfg = AppConfig.current();
         boolean allowFetch = cfg.allowLlmFetch;
@@ -97,7 +101,7 @@ public final class FetchOrchestrator {
 
                 final StringBuilder answerSb = new StringBuilder();
                 final StringBuilder thinkingSb = new StringBuilder();
-                final List<LlmToolCall> nativeToolCalls = new ArrayList<>();
+                final JSONArray nativeToolCalls = new JSONArray();
                 final String[] streamError = {null};
 
                 try {
@@ -128,7 +132,9 @@ public final class FetchOrchestrator {
 
                                     JSONArray tcArr = msg.optJSONArray("tool_calls");
                                     if (tcArr != null) {
-                                        nativeToolCalls.addAll(LlmToolCall.parseOllama(tcArr));
+                                        for (int i = 0; i < tcArr.length(); i++) {
+                                            nativeToolCalls.put(tcArr.get(i));
+                                        }
                                     }
                                 }
                             } catch (Exception e) {
@@ -157,48 +163,9 @@ public final class FetchOrchestrator {
                     return new Result(false, streamError[0], iter + 1);
                 }
 
-                String answer = answerSb.toString();
                 String thinking = thinkingSb.toString();
-
-                // 1. Ищем tool-call'ы в блоке <think>, так как reasoning-модели
-                // (например, deepseek-r1) часто прячут вызовы туда.
-                List<LlmToolCall> thinkTools = LlmToolCall.parseText(thinking);
-
-                // 2. Fallback от EMPTY_RESPONSE: если контента нет, но есть мысли,
-                // и в мыслях НЕТ вызова инструментов, выводим мысли как ответ.
-                if (answer.trim().isEmpty() && !thinking.trim().isEmpty() && nativeToolCalls.isEmpty() && thinkTools.isEmpty()) {
-                    String fallbackText = "\n\n*(Model generated only thinking process, here it is:)*\n\n" + thinking;
-                    sse.textDelta(fallbackText);
-                    answer = thinking;
-                }
-
-                // 3. Собираем директивы из обоих источников (answer + thinking)
-                String combinedForParse = answer + "\n" + thinking;
-
-                List<LlmFetchDirective> directives = LlmFetchDirective.parse(combinedForParse);
-                Set<String> seenDirs = new HashSet<>();
-                for (LlmFetchDirective d : directives) {
-                    seenDirs.add(d.directive());
-                }
-
-                // 4. Добавляем текстовые tool-call'ы (с дедупликацией)
-                List<LlmToolCall> textTools = LlmToolCall.parseText(combinedForParse);
-                for (LlmToolCall tc : textTools) {
-                    String dir = tc.toDirective();
-                    if (dir != null && seenDirs.add(dir)) {
-                        directives.add(LlmFetchDirective.of(dir));
-                        Log.info(LogSubsystem.MSG, "text tool-call parsed: " + tc.name + " -> " + dir);
-                    }
-                }
-
-                // 5. Добавляем нативные tool-call'ы
-                for (LlmToolCall tc : nativeToolCalls) {
-                    String dir = tc.toDirective();
-                    if (dir != null && seenDirs.add(dir)) {
-                        directives.add(LlmFetchDirective.of(dir));
-                        Log.info(LogSubsystem.MSG, "native tool-call parsed: " + tc.name + " -> " + dir);
-                    }
-                }
+                List<LlmFetchDirective> directives = extractor.extract(answerSb, thinking, nativeToolCalls, sse);
+                String answer = answerSb.toString();
 
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
                         + ": answer=" + answer.length() + ", thinking=" + thinking.length()
