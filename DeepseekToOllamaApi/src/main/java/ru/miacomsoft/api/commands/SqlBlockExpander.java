@@ -16,10 +16,6 @@ import java.util.regex.Pattern;
 
 public class SqlBlockExpander implements ContextExpander {
 
-    // Группа 1: "+"
-    // Группа 2: "sql:connection" или "sql"
-    // Группа 3: опциональное имя подключения перед SELECT
-    // Группа 4: сам запрос
     private static final Pattern SQL_BLOCK_PATTERN = Pattern.compile(
             "(?is)```(?:sql(\\+)?(?::([a-zA-Z0-9_.-]+))?)?\\s*(?:(?:([a-zA-Z0-9_.-]+)\\s+)?((?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|SHOW|DESC|EXPLAIN)\\b.*?))```"
     );
@@ -42,8 +38,7 @@ public class SqlBlockExpander implements ContextExpander {
 
     @Override
     public boolean isTerminal(String input) {
-        // Если есть ```sql+ — отправляем в LLM. Если только ```sql — останавливаемся.
-        return !input.toLowerCase(Locale.ROOT).contains("```sql+");
+        return !input.toLowerCase(Locale.ROOT).contains("sql+");
     }
 
     @Override
@@ -54,7 +49,6 @@ public class SqlBlockExpander implements ContextExpander {
 
         while (m.find()) {
             count++;
-            String hasPlus = m.group(1);
             String connName = m.group(2);
             if (connName == null) connName = m.group(3);
             String sql = m.group(4).trim();

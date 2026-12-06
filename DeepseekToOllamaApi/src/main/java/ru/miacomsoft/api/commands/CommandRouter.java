@@ -36,8 +36,8 @@ public final class CommandRouter {
             new ExecCommand(),
             new ShowCommand(),
             new GrepCommand(),
-            new SqlBlockExpander(),
-            new SqlCommand(),
+            new SqlCommand(),        // Теперь SqlCommand идет первым
+            new SqlBlockExpander(),  // Затем SqlBlockExpander
             new RecallCommand(),
             new RememberCommand()
     );

@@ -54,34 +54,32 @@ public final class AnthropicMessagesHandler {
         tools = MemoryTools.maybeInject(tools, "anthropic");
         boolean isToolMode = tools != null && tools.length() > 0;
 
-        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
-
-        // В методе handle(), после проверки visiblePath:
         // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
-        if (!visiblePath && lastUserText != null) {
-            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
-            if (exp != null && exp.isTerminal(lastUserText)) {
-                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
-                ex.getResponseHeaders().set("Cache-Control", "no-cache");
-                ex.getResponseHeaders().set("Connection", "keep-alive");
-                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-                ex.sendResponseHeaders(200, 0);
-                OutputStream os = ex.getResponseBody();
-                SseWriter sse = new SseWriter(os);
-                sse.startMessage(model.requested());
-                try {
-                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
-                    if (expanded != null) {
-                        sse.textDelta(expanded);
-                    }
-                    sse.finish("end_turn");
-                } catch (Exception e) {
-                    sse.fail("context expansion failed: " + e.getMessage());
+        // Выполняется ДО любых проверок visiblePath
+        ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+        if (exp != null && exp.isTerminal(lastUserText)) {
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.getResponseHeaders().set("Cache-Control", "no-cache");
+            ex.getResponseHeaders().set("Connection", "keep-alive");
+            ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+            ex.sendResponseHeaders(200, 0);
+            OutputStream os = ex.getResponseBody();
+            SseWriter sse = new SseWriter(os);
+            sse.startMessage(model.requested());
+            try {
+                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
+                if (expanded != null) {
+                    sse.textDelta(expanded);
                 }
-                return; // Завершаем запрос, LLM не вызывается
+                sse.finish("end_turn");
+            } catch (Exception e) {
+                sse.fail("context expansion failed: " + e.getMessage());
             }
+            return; // Завершаем запрос, LLM не вызывается
         }
         // ==================================================
+
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
         if (!visiblePath && lastUserText != null) {
             try {

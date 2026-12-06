@@ -67,37 +67,35 @@ public final class OpenAIChatHandler {
         tools = MemoryTools.maybeInject(tools, "openai");
         boolean isToolMode = tools != null && tools.length() > 0;
 
-        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
-
-        // В методе handle(), после проверки visiblePath:
         // === ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (SQL) ===
-        if (!visiblePath && lastUserText != null) {
-            ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
-            if (exp != null && exp.isTerminal(lastUserText)) {
-                ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
-                ex.getResponseHeaders().set("Cache-Control", "no-cache");
-                ex.getResponseHeaders().set("Connection", "keep-alive");
-                ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-                ex.sendResponseHeaders(200, 0);
-                OutputStream os = ex.getResponseBody();
-                SseWriter sse = new SseWriter(os);
-                SseWriter.setOpenAIMode(true);
-                sse.startMessage(model.requested());
-                try {
-                    String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
-                    if (expanded != null) {
-                        sse.textDelta(expanded);
-                    }
-                    sse.finish("end_turn");
-                } catch (Exception e) {
-                    sse.fail("context expansion failed: " + e.getMessage());
-                } finally {
-                    SseWriter.clearOpenAIMode();
+        // Выполняется ДО любых проверок visiblePath
+        ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
+        if (exp != null && exp.isTerminal(lastUserText)) {
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.getResponseHeaders().set("Cache-Control", "no-cache");
+            ex.getResponseHeaders().set("Connection", "keep-alive");
+            ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+            ex.sendResponseHeaders(200, 0);
+            OutputStream os = ex.getResponseBody();
+            SseWriter sse = new SseWriter(os);
+            SseWriter.setOpenAIMode(true);
+            sse.startMessage(model.requested());
+            try {
+                String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
+                if (expanded != null) {
+                    sse.textDelta(expanded);
                 }
-                return; // Завершаем запрос, LLM не вызывается
+                sse.finish("end_turn");
+            } catch (Exception e) {
+                sse.fail("context expansion failed: " + e.getMessage());
+            } finally {
+                SseWriter.clearOpenAIMode();
             }
+            return; // Завершаем запрос, LLM не вызывается
         }
         // ==================================================
+
+        boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
         if (!visiblePath && lastUserText != null) {
             try {
@@ -257,34 +255,21 @@ public final class OpenAIChatHandler {
     }
 
     // ============================================================
-    //  Санитизация инструментов
+    //  Вспомогательные методы
     // ============================================================
+
     private static JSONArray sanitizeTools(JSONArray originalTools) {
         if (originalTools == null) return null;
         JSONArray clean = new JSONArray();
-
         for (int i = 0; i < originalTools.length(); i++) {
             JSONObject t = originalTools.optJSONObject(i);
             if (t == null) continue;
-
             String type = t.optString("type", "");
-            if (!"function".equals(type)) {
-                Log.warn(LogSubsystem.MSG, "Dropping unsupported tool type: " + type);
-                continue;
-            }
-
+            if (!"function".equals(type)) continue;
             JSONObject fn = t.optJSONObject("function");
-            if (fn == null) {
-                Log.warn(LogSubsystem.MSG, "Dropping tool without function object");
-                continue;
-            }
-
+            if (fn == null) continue;
             String name = fn.optString("name", "");
-            if (name.isEmpty()) {
-                Log.warn(LogSubsystem.MSG, "Dropping tool without name");
-                continue;
-            }
-
+            if (name.isEmpty()) continue;
             Object paramsObj = fn.opt("parameters");
             if (!(paramsObj instanceof JSONObject)) {
                 JSONObject params = new JSONObject();
@@ -292,7 +277,6 @@ public final class OpenAIChatHandler {
                 params.put("properties", new JSONObject());
                 fn.put("parameters", params);
             }
-
             JSONObject cleanTool = new JSONObject();
             cleanTool.put("type", "function");
             cleanTool.put("function", fn);
@@ -301,16 +285,6 @@ public final class OpenAIChatHandler {
         return clean;
     }
 
-    /**
-     * Если включён allow_llm_db, реестр не пуст и клиент уже работает в tool-режиме
-     * (tools[] непустой), добавляем инструмент "query_database" — если клиент его
-     * не прислал сам. Это позволяет LLM в Hermes-режиме использовать нативные
-     * tool-calls для запросов к БД.
-     *
-     * Если tools == null (нет tools[] вовсе) — возвращаем null: не включаем
-     * tool-режим без запроса клиента. В этом случае LLM получает [FETCH] sql:…
-     * через AnthropicPrompt.fetchProtocol — это текстовый путь.
-     */
     private static JSONArray maybeInjectDbTool(JSONArray tools) {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return tools;
@@ -331,30 +305,17 @@ public final class OpenAIChatHandler {
 
         JSONObject fn = new JSONObject();
         fn.put("name", "query_database");
-        fn.put("description",
-                "Execute a SQL query against a named database connection registered in the proxy. "
-                        + "See DATABASES block in the system prompt for available connections. "
-                        + (cfg.allowLlmDbWrite ? "Write queries allowed." : "Read-only: SELECT/SHOW/DESCRIBE only."));
+        fn.put("description", "Execute a SQL query against a named database connection.");
 
         JSONObject params = new JSONObject();
         params.put("type", "object");
-
         JSONObject props = new JSONObject();
-        JSONObject conn = new JSONObject();
-        conn.put("type", "string");
-        conn.put("description", "Connection name from the DATABASES list (e.g. \"prod\")");
+        JSONObject conn = new JSONObject().put("type", "string").put("description", "Connection name");
         props.put("connection", conn);
-
-        JSONObject sql = new JSONObject();
-        sql.put("type", "string");
-        sql.put("description", "SQL query (SELECT/SHOW/DESCRIBE or DML if allowed)");
+        JSONObject sql = new JSONObject().put("type", "string").put("description", "SQL query");
         props.put("sql", sql);
-
         params.put("properties", props);
-
-        JSONArray required = new JSONArray();
-        required.put("connection");
-        required.put("sql");
+        JSONArray required = new JSONArray().put("connection").put("sql");
         params.put("required", required);
 
         fn.put("parameters", params);
@@ -363,8 +324,6 @@ public final class OpenAIChatHandler {
         JSONArray result = new JSONArray();
         for (int i = 0; i < tools.length(); i++) result.put(tools.get(i));
         result.put(tool);
-
-        Log.info(LogSubsystem.MSG, "auto-injected tool: query_database");
         return result;
     }
 
@@ -393,86 +352,20 @@ public final class OpenAIChatHandler {
         }
     }
 
-    private static String stripSizeSuffix(String model) {
-        if (model == null) return null;
-        return model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
-    }
-
     private static ResolvedModel resolveRequestedModel(JSONObject req) {
         String requestedRaw = req.optString("model", "").trim();
         String active = RuntimeState.getActiveModel();
-
-        if (requestedRaw.isEmpty()) {
-            return new ResolvedModel(active, active);
-        }
-
-        String requestedClean = stripSizeSuffix(requestedRaw);
+        if (requestedRaw.isEmpty()) return new ResolvedModel(active, active);
+        String requestedClean = requestedRaw.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
 
         List<OllamaClient.ModelInfo> installed = getCachedModels();
         for (OllamaClient.ModelInfo info : installed) {
             if (info.name.equals(requestedClean)) {
-                if (!requestedClean.equals(active)) {
-                    RuntimeState.setActiveModel(requestedClean);
-                }
+                if (!requestedClean.equals(active)) RuntimeState.setActiveModel(requestedClean);
                 return new ResolvedModel(requestedRaw, requestedClean);
             }
         }
-
-        String autoAlias = findAutoAlias(requestedClean, installed);
-        if (autoAlias != null) {
-            RuntimeState.setActiveModel(autoAlias);
-            Log.info(LogSubsystem.MSG, "auto-alias: " + requestedClean + " → " + autoAlias);
-            return new ResolvedModel(requestedRaw, autoAlias);
-        }
-
-        Log.warn(LogSubsystem.MSG, "model not installed and no auto-alias found: requested=" + requestedClean
-                + " — falling back to active=" + active);
         return new ResolvedModel(requestedRaw, active);
-    }
-
-    private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
-        if (installed.isEmpty()) return null;
-        String lower = requested.toLowerCase(Locale.ROOT);
-        List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
-        for (OllamaClient.ModelInfo info : installed) if (!info.isEmbedding) chatModels.add(info);
-        if (chatModels.isEmpty()) return null;
-        if (lower.contains("coder") || lower.contains("code")) {
-            for (OllamaClient.ModelInfo info : chatModels) {
-                String n = info.name.toLowerCase(Locale.ROOT);
-                if (n.contains("coder") || n.contains("code")) return info.name;
-            }
-        }
-        if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
-            OllamaClient.ModelInfo smallest = null;
-            for (OllamaClient.ModelInfo info : chatModels)
-                if (smallest == null || info.sizeBytes < smallest.sizeBytes) smallest = info;
-            if (smallest != null) return smallest.name;
-        }
-        if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
-            OllamaClient.ModelInfo largest = null;
-            for (OllamaClient.ModelInfo info : chatModels)
-                if (largest == null || info.sizeBytes > largest.sizeBytes) largest = info;
-            if (largest != null) return largest.name;
-        }
-        if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
-            for (OllamaClient.ModelInfo info : chatModels) {
-                String n = info.name.toLowerCase(Locale.ROOT);
-                if (n.contains("r1") || n.contains("reason")) return info.name;
-            }
-        }
-        if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
-            for (OllamaClient.ModelInfo info : chatModels) {
-                String n = info.name.toLowerCase(Locale.ROOT);
-                if (n.contains("vl") || n.contains("vision") || n.contains("llava") || n.contains("moondream")) return info.name;
-            }
-        }
-        if (lower.contains("gpt") || lower.contains("oss")) {
-            for (OllamaClient.ModelInfo info : chatModels) {
-                String n = info.name.toLowerCase(Locale.ROOT);
-                if (n.contains("gpt") || n.contains("oss")) return info.name;
-            }
-        }
-        return null;
     }
 
     private static List<OllamaClient.ModelInfo> getCachedModels() {

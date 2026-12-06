@@ -35,7 +35,7 @@ public class SqlCommand implements ContextExpander {
     @Override
     public boolean isTerminal(String input) {
         String lower = input.toLowerCase(Locale.ROOT).trim();
-        return !lower.startsWith("sql+:"); // по умолчанию терминальный, если нет +
+        return !lower.contains("sql+"); // По умолчанию останавливаемся, если нет '+'
     }
 
     @Override
@@ -54,6 +54,20 @@ public class SqlCommand implements ContextExpander {
         while (nameEnd < raw.length() && !Character.isWhitespace(raw.charAt(nameEnd))) nameEnd++;
         String connName = raw.substring(0, nameEnd);
         String sql = nameEnd < raw.length() ? raw.substring(nameEnd).trim() : "";
+
+        // Очистка от markdown-обертки, если пользователь её использовал
+        if (sql.startsWith("```")) {
+            sql = sql.substring(3).trim();
+            if (sql.toLowerCase().startsWith("sql\n")) sql = sql.substring(4).trim();
+            else if (sql.toLowerCase().startsWith("sql ")) sql = sql.substring(4).trim();
+            else if (sql.toLowerCase().startsWith("sql:")) {
+                int nl = sql.indexOf('\n');
+                if (nl > 0) sql = sql.substring(nl + 1).trim();
+            }
+            if (sql.endsWith("```")) {
+                sql = sql.substring(0, sql.length() - 3).trim();
+            }
+        }
 
         if (sql.isEmpty()) {
             throw new IOException("no SQL provided for connection `" + connName + "`.");

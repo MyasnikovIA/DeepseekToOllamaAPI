@@ -23,9 +23,6 @@ public interface ContextExpander {
     /**
      * Если true — результат экспандера отправляется в чат, и текущий запрос
      * завершается (LLM не вызывается).
-     *
-     * @param input строка, введенная пользователем (позволяет использовать
-     *              модификаторы вроде `sql+:` для отключения этого флага).
      */
     default boolean isTerminal(String input) {
         return false;
