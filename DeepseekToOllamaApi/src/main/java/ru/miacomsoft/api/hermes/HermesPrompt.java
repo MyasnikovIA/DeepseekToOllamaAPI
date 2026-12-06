@@ -10,20 +10,6 @@ import java.util.List;
 /**
  * Hermes-промпт: [SYSTEM INSTRUCTION: TOOL MODE] — инструкция использовать
  * нативные JSON tool-calls вместо текстовых [FETCH]-директив.
- *
- * Используется, когда клиент передал tools[] (isToolMode=true). В этом режиме
- * Ollama получает tools[] в запросе и модель может эмитить tool_calls напрямую;
- * дополнительно мы напоминаем ей:
- *   - не «думать вслух» про существование пути;
- *   - не делать cd, передавать абсолютный путь сразу;
- *   - эмитить tool-call в НАЧАЛЕ ответа;
- *   - использовать команды текущей ОС.
- *
- * Динамические блоки (включаются только если в системе есть что показать):
- *   - DATABASES      (allow_llm_db=true, DbRegistry не пуст или есть возможность
- *                     создать подключение через память) — tool "query_database"
- *   - LONG-TERM MEMORY (allow_llm_memory=true, MemoryService активен) — tools
- *                     "recall_memory" и (опционально) "remember_memory"
  */
 public final class HermesPrompt {
 
@@ -88,11 +74,7 @@ public final class HermesPrompt {
      * объявлен в tools[] (OpenAIChatHandler / AnthropicMessagesHandler добавляют
      * его автоматически при allow_llm_db=true).
      *
-     * Объясняет LLM:
-     *   - источники подключений (config / memory / runtime);
-     *   - как создать новое подключение, если его нет в списке
-     *     (remember_memory с category=db_connection — постоянно;
-     *      либо попросить пользователя через `db: add ...` — на сессию).
+     * Содержит КРИТИЧЕСКОЕ правило про имена колонок (SQL COLUMN NAMES).
      */
     private static String dbBlock() {
         AppConfig cfg = AppConfig.current();
@@ -152,6 +134,25 @@ public final class HermesPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
+        // ============================================================
+        //  КРИТИЧЕСКОЕ ПРАВИЛО ПРО КОЛОНКИ SQL
+        // ============================================================
+        sb.append("\nSQL COLUMN NAMES — CRITICAL RULES:\n");
+        sb.append("  1. When writing a SELECT/INSERT/UPDATE query, ONLY use column names that\n");
+        sb.append("     PHYSICALLY EXIST in the DDL (CREATE TABLE / Oracle View) provided in the\n");
+        sb.append("     chat history for that SPECIFIC object.\n");
+        sb.append("  2. NEVER mix columns of a VIEW with columns of its base TABLE, or vice versa.\n");
+        sb.append("     A view and its base table often have DIFFERENT column sets!\n");
+        sb.append("  3. A column that appears in a view's DDL as an ALIAS of a function call\n");
+        sb.append("     (e.g. `D_PKG_HEADDOCTOR.GET_ACTUAL_ON_DATE(...) HEADDOCTOR_FIO`) is a\n");
+        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT\n");
+        sb.append("     contain it. Querying the base table with such a column causes ORA-00904.\n");
+        sb.append("  4. If the user asks for a column that is not in the TABLE DDL, but IS in the\n");
+        sb.append("     VIEW DDL — query the VIEW, not the TABLE.\n");
+        sb.append("  5. When in doubt, ask the user to run `ddl: <conn> <obj1> <obj2>` to load the\n");
+        sb.append("     actual DDL of the objects you plan to query, then base your SQL strictly\n");
+        sb.append("     on those column names.\n");
+
         if (!cfg.allowLlmDbWrite) {
             sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
                     .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
@@ -167,13 +168,6 @@ public final class HermesPrompt {
      * Блок LONG-TERM MEMORY для tool-mode:
      *   - "recall_memory" — читает записи по key или через semantic search;
      *   - "remember_memory" — пишет новую пару key→value (только если allow_llm_memory_write=true).
-     *
-     * Соответствующие инструменты объявляются в tools[] автоматически
-     * (см. MemoryTools.maybeInject(tools, "openai") в OpenAIChatHandler
-     * и MemoryTools.maybeInject(tools, "anthropic") в AnthropicMessagesHandler).
-     *
-     * Упоминаем, что category="db_connection" автоматически регистрирует
-     * подключение — так LLM понимает связь между блоками DATABASES и MEMORY.
      */
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();

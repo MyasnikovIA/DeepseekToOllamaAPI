@@ -179,7 +179,7 @@ public class FrmCommand implements Command {
             formsToProcess.put(path.getFileName().toString(), Files.readString(path, StandardCharsets.UTF_8));
         }
     }
-
+    
     @Override
     public String getName() {
         return "frm:<xml|file|dir>";

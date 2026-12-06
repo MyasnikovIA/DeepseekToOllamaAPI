@@ -12,13 +12,6 @@ import java.util.List;
  * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые
  * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep:/sql:/recall:
  * для запроса дополнительного контекста перед ответом.
- *
- * Используется, когда клиент НЕ передаёт tools[] (то есть не просит
- * нативные JSON tool-calls — см. HermesPrompt в пакете hermes).
- *
- * Блоки DATABASES и LONG-TERM MEMORY добавляются динамически, если
- * включены соответствующие разрешения (allow_llm_db / allow_llm_memory)
- * и в системе есть, что показать (DbRegistry не пуст / MemoryService активен).
  */
 public final class AnthropicPrompt {
 
@@ -132,13 +125,9 @@ public final class AnthropicPrompt {
     }
 
     /**
-     * Блок DATABASES — перечисляет доступные именованные подключения
-     * (с указанием источника), объясняет, как создать новое подключение,
-     * если его ещё нет, и чем отличаются «постоянное» (memory) и «на сессию»
-     * (runtime) хранилища.
-     *
-     * Пустая строка, если allow_llm_db=false или нет подключений и нет
-     * возможности создать их через память.
+     * Блок DATABASES — перечисляет доступные именованные подключения,
+     * объясняет, как создать новое подключение, и содержит КРИТИЧЕСКОЕ
+     * правило про имена колонок при генерации SQL (см. SQL COLUMN NAMES).
      */
     private static String dbBlock() {
         AppConfig cfg = AppConfig.current();
@@ -149,8 +138,6 @@ public final class AnthropicPrompt {
                 && MemoryService.enabled();
         boolean memoryReadable = cfg.allowLlmMemory && MemoryService.enabled();
 
-        // Если нет ни подключений, ни возможности создать их через память —
-        // нет смысла вообще показывать блок.
         if (connections.isEmpty() && !memoryWritable) return "";
 
         StringBuilder sb = new StringBuilder();
@@ -177,7 +164,6 @@ public final class AnthropicPrompt {
             sb.append("  • runtime — added with `db: add ...` during this session only.\n");
         }
 
-        // Как создать подключение, если нужного нет
         sb.append("\nIF YOU NEED A CONNECTION THAT IS NOT IN THE LIST:\n");
         if (memoryWritable) {
             sb.append("  You have WRITE access to long-term memory (`allow_llm_memory_write=true`).\n");
@@ -199,6 +185,25 @@ public final class AnthropicPrompt {
                     .append("  (or, for a session-only connection, `db: add <name> <type> <url> ...`).\n");
         }
 
+        // ============================================================
+        //  КРИТИЧЕСКОЕ ПРАВИЛО ПРО КОЛОНКИ SQL
+        // ============================================================
+        sb.append("\nSQL COLUMN NAMES — CRITICAL RULES:\n");
+        sb.append("  1. When writing a SELECT/INSERT/UPDATE query, ONLY use column names that\n");
+        sb.append("     PHYSICALLY EXIST in the DDL (CREATE TABLE / Oracle View) provided in the\n");
+        sb.append("     chat history for that SPECIFIC object.\n");
+        sb.append("  2. NEVER mix columns of a VIEW with columns of its base TABLE, or vice versa.\n");
+        sb.append("     A view and its base table often have DIFFERENT column sets!\n");
+        sb.append("  3. A column that appears in a view's DDL as an ALIAS of a function call\n");
+        sb.append("     (e.g. `D_PKG_HEADDOCTOR.GET_ACTUAL_ON_DATE(...) HEADDOCTOR_FIO`) is a\n");
+        sb.append("     COMPUTED COLUMN. It EXISTS ONLY IN THE VIEW. The base table does NOT\n");
+        sb.append("     contain it. Querying the base table with such a column causes ORA-00904.\n");
+        sb.append("  4. If the user asks for a column that is not in the TABLE DDL, but IS in the\n");
+        sb.append("     VIEW DDL — query the VIEW, not the TABLE.\n");
+        sb.append("  5. When in doubt, ask the user to run `ddl: <conn> <obj1> <obj2>` to load the\n");
+        sb.append("     actual DDL of the objects you plan to query, then base your SQL strictly\n");
+        sb.append("     on those column names.\n");
+
         if (!cfg.allowLlmDbWrite) {
             sb.append("\nYou are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
                     .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
@@ -210,9 +215,7 @@ public final class AnthropicPrompt {
     }
 
     /**
-     * Блок LONG-TERM MEMORY — описывает директивы recall: и (если разрешено)
-     * remember:. Упоминаем, что через remember можно создавать и подключения
-     * к БД (category=db_connection) — тогда они восстановятся при старте.
+     * Блок LONG-TERM MEMORY — описывает директивы recall: и (если разрешено) remember:.
      */
     private static String memoryBlock() {
         AppConfig cfg = AppConfig.current();
