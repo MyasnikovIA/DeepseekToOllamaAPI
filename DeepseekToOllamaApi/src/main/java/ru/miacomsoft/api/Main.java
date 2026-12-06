@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import ru.miacomsoft.api.anthropic.AnthropicRouter;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
+import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesRouter;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;
@@ -25,6 +26,9 @@ public class Main {
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
 
+        // Загружаем именованные подключения к БД (Oracle/PostgreSQL/SQLite/…)
+        DbRegistry.loadFromJson(cfg.dbConnections);
+
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
         Log.info(LogSubsystem.SERVER, "config: " + cfg);
         Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
@@ -32,6 +36,9 @@ public class Main {
         Log.info(LogSubsystem.SERVER, "api_keys: " + (cfg.apiKeys.isEmpty()
                 ? "<empty → any non-empty key accepted>"
                 : cfg.apiKeys.size() + " key(s)"));
+        Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
+                ? "<none>"
+                : DbRegistry.size() + " -> " + DbRegistry.list().stream().map(c -> c.name).toList()));
         System.out.println();
 
         List<String> installed = listInstalledModels(cfg.ollamaUrl);

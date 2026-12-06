@@ -106,6 +106,9 @@ public final class LlmToolCall {
                     String lname = name.toLowerCase();
                     if (lname.contains("exec") || lname.contains("command") || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
+                    } else if (lname.contains("sql") || lname.contains("query") || lname.contains("db")) {
+                        if (arr.length() > 0) args.put("connection", arr.optString(0));
+                        if (arr.length() > 1) args.put("sql", arr.optString(1));
                     } else {
                         if (arr.length() > 0) args.put("path", arr.optString(0));
                     }
@@ -116,6 +119,9 @@ public final class LlmToolCall {
                     if (obj.has("path")) args.put("path", obj.optString("path"));
                     if (obj.has("query")) args.put("query", obj.optString("query"));
                     if (obj.has("command")) args.put("command", obj.optString("command"));
+                    if (obj.has("connection")) args.put("connection", obj.optString("connection"));
+                    if (obj.has("sql")) args.put("sql", obj.optString("sql"));
+                    if (obj.has("db")) args.put("db", obj.optString("db"));
                 }
 
                 list.add(new LlmToolCall(name, args));
@@ -168,6 +174,21 @@ public final class LlmToolCall {
             String url = args.optString("url", "").trim();
             if (url.isEmpty()) return null;
             return "curl:" + url;
+        }
+
+        // sql / query_database / run_sql / execute_sql / db_query
+        if (lname.equals("sql") || lname.equals("query_database")
+                || lname.equals("run_sql") || lname.equals("execute_sql")
+                || lname.equals("db_query") || lname.equals("query_db")) {
+            String conn = args.optString("connection",
+                    args.optString("db",
+                            args.optString("database",
+                                    args.optString("name", "")))).trim();
+            String sql = args.optString("sql",
+                    args.optString("query",
+                            args.optString("statement", ""))).trim();
+            if (conn.isEmpty() || sql.isEmpty()) return null;
+            return "sql:" + conn + " " + sql;
         }
 
         return null;

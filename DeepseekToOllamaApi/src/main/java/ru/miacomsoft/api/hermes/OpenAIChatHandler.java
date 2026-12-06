@@ -11,6 +11,7 @@ import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.anthropic.AnthropicPrompt;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;
 
@@ -60,8 +61,9 @@ public final class OpenAIChatHandler {
 
         ResolvedModel model = resolveRequestedModel(req);
 
-        // Санитизация инструментов перед отправкой в Ollama
+        // Санитизация инструментов + авто-добавление "query_database" (если allow_llm_db).
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
+        tools = maybeInjectDbTool(tools);
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
@@ -105,7 +107,6 @@ public final class OpenAIChatHandler {
                 String role = m.optString("role", "user");
                 String content = m.optString("content", "");
                 if ("system".equals(role) && !systemHandled) {
-                    // ВЫЗОВ ПРОМПТА НАПРЯМУЮ
                     String injected = isToolMode
                             ? HermesPrompt.withToolMode(content)
                             : AnthropicPrompt.fetchProtocol(content);
@@ -117,7 +118,6 @@ public final class OpenAIChatHandler {
             }
         }
         if (!systemHandled) {
-            // ВЫЗОВ ПРОМПТА НАПРЯМУЮ
             String injected = isToolMode
                     ? HermesPrompt.withToolMode("")
                     : AnthropicPrompt.fetchProtocol("");
@@ -212,7 +212,7 @@ public final class OpenAIChatHandler {
                     sse,
                     sse::isClosed,
                     visiblePath,
-                    new HermesDirectiveExtractor() // Передаем экстрактор для Hermes
+                    new HermesDirectiveExtractor()
             );
             Log.info(LogSubsystem.MSG, "OpenAI orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
@@ -268,6 +268,73 @@ public final class OpenAIChatHandler {
             clean.put(cleanTool);
         }
         return clean;
+    }
+
+    /**
+     * Если включён allow_llm_db, реестр не пуст и клиент уже работает в tool-режиме
+     * (tools[] непустой), добавляем инструмент "query_database" — если клиент его
+     * не прислал сам. Это позволяет LLM в Hermes-режиме использовать нативные
+     * tool-calls для запросов к БД.
+     *
+     * Если tools == null (нет tools[] вовсе) — возвращаем null: не включаем
+     * tool-режим без запроса клиента. В этом случае LLM получает [FETCH] sql:…
+     * через AnthropicPrompt.fetchProtocol — это текстовый путь.
+     */
+    private static JSONArray maybeInjectDbTool(JSONArray tools) {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmDb) return tools;
+        if (DbRegistry.isEmpty()) return tools;
+        if (tools == null || tools.length() == 0) return tools;
+
+        for (int i = 0; i < tools.length(); i++) {
+            JSONObject t = tools.optJSONObject(i);
+            if (t == null) continue;
+            JSONObject fn = t.optJSONObject("function");
+            if (fn != null && "query_database".equals(fn.optString("name", ""))) {
+                return tools;
+            }
+        }
+
+        JSONObject tool = new JSONObject();
+        tool.put("type", "function");
+
+        JSONObject fn = new JSONObject();
+        fn.put("name", "query_database");
+        fn.put("description",
+                "Execute a SQL query against a named database connection registered in the proxy. "
+                        + "See DATABASES block in the system prompt for available connections. "
+                        + (cfg.allowLlmDbWrite ? "Write queries allowed." : "Read-only: SELECT/SHOW/DESCRIBE only."));
+
+        JSONObject params = new JSONObject();
+        params.put("type", "object");
+
+        JSONObject props = new JSONObject();
+        JSONObject conn = new JSONObject();
+        conn.put("type", "string");
+        conn.put("description", "Connection name from the DATABASES list (e.g. \"prod\")");
+        props.put("connection", conn);
+
+        JSONObject sql = new JSONObject();
+        sql.put("type", "string");
+        sql.put("description", "SQL query (SELECT/SHOW/DESCRIBE or DML if allowed)");
+        props.put("sql", sql);
+
+        params.put("properties", props);
+
+        JSONArray required = new JSONArray();
+        required.put("connection");
+        required.put("sql");
+        params.put("required", required);
+
+        fn.put("parameters", params);
+        tool.put("function", fn);
+
+        JSONArray result = new JSONArray();
+        for (int i = 0; i < tools.length(); i++) result.put(tools.get(i));
+        result.put(tool);
+
+        Log.info(LogSubsystem.MSG, "auto-injected tool: query_database");
+        return result;
     }
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {

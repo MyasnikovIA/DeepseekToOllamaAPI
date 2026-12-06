@@ -11,6 +11,7 @@ import ru.miacomsoft.api.utils.LogSubsystem;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.commands.CommandRouter;
+import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesPrompt;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;
@@ -75,8 +76,9 @@ public final class AnthropicMessagesHandler {
 
         ResolvedModel model = resolveRequestedModel(req);
 
-        // Санитизация инструментов перед отправкой в Ollama
+        // Санитизация инструментов + авто-добавление "query_database" (если allow_llm_db).
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
+        tools = maybeInjectDbTool(tools);
         boolean isToolMode = tools != null && tools.length() > 0;
 
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
@@ -180,7 +182,7 @@ public final class AnthropicMessagesHandler {
                     sse,
                     sse::isClosed,
                     visiblePath,
-                    new AnthropicDirectiveExtractor() // Передаем экстрактор для Anthropic
+                    new AnthropicDirectiveExtractor()
             );
             Log.info(LogSubsystem.MSG, "orchestrator finished: completed=" + res.completed
                     + ", iterations=" + res.iterations
@@ -234,6 +236,68 @@ public final class AnthropicMessagesHandler {
             clean.put(cleanTool);
         }
         return clean;
+    }
+
+    /**
+     * Аналог OpenAIChatHandler.maybeInjectDbTool: добавляет инструмент
+     * "query_database" в tools[], если allow_llm_db=true, DbRegistry не пуст
+     * и клиент уже работает в tool-режиме.
+     */
+    private static JSONArray maybeInjectDbTool(JSONArray tools) {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmDb) return tools;
+        if (DbRegistry.isEmpty()) return tools;
+        if (tools == null || tools.length() == 0) return tools;
+
+        for (int i = 0; i < tools.length(); i++) {
+            JSONObject t = tools.optJSONObject(i);
+            if (t == null) continue;
+            JSONObject fn = t.optJSONObject("function");
+            if (fn != null && "query_database".equals(fn.optString("name", ""))) {
+                return tools;
+            }
+        }
+
+        JSONObject tool = new JSONObject();
+        tool.put("type", "function");
+
+        JSONObject fn = new JSONObject();
+        fn.put("name", "query_database");
+        fn.put("description",
+                "Execute a SQL query against a named database connection registered in the proxy. "
+                        + "See DATABASES block in the system prompt for available connections. "
+                        + (cfg.allowLlmDbWrite ? "Write queries allowed." : "Read-only: SELECT/SHOW/DESCRIBE only."));
+
+        JSONObject params = new JSONObject();
+        params.put("type", "object");
+
+        JSONObject props = new JSONObject();
+        JSONObject conn = new JSONObject();
+        conn.put("type", "string");
+        conn.put("description", "Connection name from the DATABASES list (e.g. \"prod\")");
+        props.put("connection", conn);
+
+        JSONObject sql = new JSONObject();
+        sql.put("type", "string");
+        sql.put("description", "SQL query (SELECT/SHOW/DESCRIBE or DML if allowed)");
+        props.put("sql", sql);
+
+        params.put("properties", props);
+
+        JSONArray required = new JSONArray();
+        required.put("connection");
+        required.put("sql");
+        params.put("required", required);
+
+        fn.put("parameters", params);
+        tool.put("function", fn);
+
+        JSONArray result = new JSONArray();
+        for (int i = 0; i < tools.length(); i++) result.put(tools.get(i));
+        result.put(tool);
+
+        Log.info(LogSubsystem.MSG, "auto-injected tool: query_database (anthropic)");
+        return result;
     }
 
     private static void replaceLastUserContent(JSONObject req, String newContent) {
@@ -472,7 +536,6 @@ public final class AnthropicMessagesHandler {
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null) throw new InvalidRequest("missing 'messages'");
 
-        // ВЫЗОВ ПРОМПТА НАПРЯМУЮ
         String systemText = isToolMode
                 ? HermesPrompt.withToolMode(req.optString("system", "").trim())
                 : AnthropicPrompt.fetchProtocol(req.optString("system", "").trim());

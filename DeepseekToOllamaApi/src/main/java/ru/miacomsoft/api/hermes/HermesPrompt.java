@@ -1,5 +1,11 @@
 package ru.miacomsoft.api.hermes;
 
+import ru.miacomsoft.api.db.DbConnectionInfo;
+import ru.miacomsoft.api.db.DbRegistry;
+import ru.miacomsoft.api.utils.AppConfig;
+
+import java.util.List;
+
 /**
  * Hermes-промпт: [SYSTEM INSTRUCTION: TOOL MODE] — инструкция использовать
  * нативные JSON tool-calls вместо текстовых [FETCH]-директив.
@@ -12,6 +18,10 @@ package ru.miacomsoft.api.hermes;
  *   - эмитить tool-call в НАЧАЛЕ ответа;
  *   - использовать команды текущей ОС.
  *
+ * Дополнительно, если включён allow_llm_db и есть зарегистрированные
+ * подключения, добавляется блок DATABASES, описывающий инструмент
+ * "query_database" (см. OpenAIChatHandler → autoAddDbTool).
+ *
  * Весь текст этого блока живёт в hermes-пакете — Anthropic-протокол его
  * не использует.
  */
@@ -23,7 +33,7 @@ public final class HermesPrompt {
 
     /**
      * Возвращает блок TOOL MODE с подстановкой текущей ОС и примерами
-     * под Windows / Unix.
+     * под Windows / Unix, а также (если включён) блоком DATABASES.
      */
     public static String toolModeHint() {
         String os = System.getProperty("os.name", "").toLowerCase();
@@ -37,7 +47,8 @@ public final class HermesPrompt {
                 ? "{\"tool\": \"list_directory\", \"args\": {\"path\": \"C:\\\\!del\"}}"
                 : "{\"tool\": \"list_directory\", \"args\": {\"path\": \"/tmp\"}}";
 
-        return String.join("\n",
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.join("\n",
                 "",
                 TOOL_MODE_MARKER,
                 "You have native access to tools (JSON tool calls).",
@@ -53,7 +64,13 @@ public final class HermesPrompt {
                 "Example for listing files:",
                 ex1,
                 "or",
-                ex2);
+                ex2));
+
+        String db = dbBlock();
+        if (!db.isEmpty()) {
+            sb.append("\n").append(db);
+        }
+        return sb.toString();
     }
 
     /** true, если system-промпт уже содержит [SYSTEM INSTRUCTION: TOOL MODE]. */
@@ -71,5 +88,39 @@ public final class HermesPrompt {
         return base.isEmpty()
                 ? toolModeHint().trim()
                 : base + "\n\n" + toolModeHint();
+    }
+
+    /**
+     * Блок DATABASES для tool-mode: инструмент "query_database" должен быть
+     * объявлен в tools[] (OpenAIChatHandler / AnthropicMessagesHandler добавляют
+     * его автоматически при allow_llm_db=true).
+     */
+    private static String dbBlock() {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmDb) return "";
+
+        List<DbConnectionInfo> connections = DbRegistry.list();
+        if (connections.isEmpty()) return "";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("DATABASES (via `query_database` tool):\n");
+        sb.append("You can run SQL against named database connections. ");
+        sb.append("Call the `query_database` tool with arguments:\n");
+        sb.append("  { \"connection\": \"<name>\", \"sql\": \"<SQL query>\" }\n");
+        sb.append("Example: { \"connection\": \"prod\", \"sql\": \"SELECT id, name FROM users WHERE id = 42\" }\n");
+        sb.append("Available connections:\n");
+        for (DbConnectionInfo c : connections) {
+            sb.append("  - ").append(c.name)
+                    .append(" (").append(c.effectiveType()).append(")\n");
+        }
+        if (!cfg.allowLlmDbWrite) {
+            sb.append("You are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
+                    .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
+        } else {
+            sb.append("Write queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
+        }
+        sb.append("The result is returned to you as an `=== SQL START/END ===` block.")
+                .append(" Prefer emitting the tool call at the VERY BEGINNING of your response.");
+        return sb.toString();
     }
 }

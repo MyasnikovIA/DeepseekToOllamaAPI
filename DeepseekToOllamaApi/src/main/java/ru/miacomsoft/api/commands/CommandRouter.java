@@ -18,7 +18,9 @@ import java.util.Locale;
  *   - fromLlm=true  — директива [FETCH] от LLM; экспандер должен
  *                     вернуть allowedForLlm()=true, иначе — IOException;
  *   - sink != null  — для visibleToUser()-экспандеров (exec:, show:) вывод
- *                     стримится в sink.onOutput(...) по мере готовности.
+ *                     стримится в sink.onOutput(...) по мере готовности;
+ *                     для SqlCommand вокруг вызова ставится/снимается
+ *                     markFromLlm() — так SqlCommand применяет read-only.
  */
 public final class CommandRouter {
 
@@ -32,7 +34,8 @@ public final class CommandRouter {
             new FileCommand(),
             new SysCommand(),
             new MacroCommand(),
-            new LogCommand()
+            new LogCommand(),
+            new DbCommand()
     );
 
     private static final List<ContextExpander> EXPANDERS = List.of(
@@ -41,7 +44,8 @@ public final class CommandRouter {
             new CurlCommand(),
             new ExecCommand(),
             new ShowCommand(),
-            new GrepCommand()
+            new GrepCommand(),
+            new SqlCommand()
     );
 
     private CommandRouter() {}
@@ -106,6 +110,15 @@ public final class CommandRouter {
                 if (fromLlm && !e.allowedForLlm()) {
                     throw new IOException("directive not allowed for LLM: " + trimmed
                             + " (check config.json)");
+                }
+                // Для SqlCommand: отметить контекст LLM, чтобы применить read-only.
+                if (fromLlm) {
+                    SqlCommand.markFromLlm();
+                    try {
+                        return e.expandAndDisplay(trimmed, sink);
+                    } finally {
+                        SqlCommand.clearFromLlm();
+                    }
                 }
                 return e.expandAndDisplay(trimmed, sink);
             }

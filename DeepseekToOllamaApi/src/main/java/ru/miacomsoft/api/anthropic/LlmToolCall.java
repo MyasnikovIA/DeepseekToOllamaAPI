@@ -52,22 +52,18 @@ public final class LlmToolCall {
         List<LlmToolCall> list = new ArrayList<>();
         if (text == null || text.isEmpty()) return list;
 
-        // 1. Ищем XML-теги <tool_call> ... </tool_call>
         Matcher mXml = Pattern.compile("<tool_call>(.*?)</tool_call>", Pattern.DOTALL).matcher(text);
         while (mXml.find()) {
             parseJsonBlock(mXml.group(1).trim(), list);
         }
         if (!list.isEmpty()) return list;
 
-        // 2. Ищем markdown-блоки ```json ... ``` (модели любят их использовать)
         Matcher mCode = Pattern.compile("```(?:json)?\\s*(\\{.*?\\})\\s*```", Pattern.DOTALL).matcher(text);
         while (mCode.find()) {
             parseJsonBlock(mCode.group(1).trim(), list);
         }
         if (!list.isEmpty()) return list;
 
-        // 3. Фоллбэк: ищем просто объекты, содержащие "tool" или "name"
-        // Используем не жадный поиск до последней скобки
         Matcher mJson = Pattern.compile("\\{\\s*\"(?:tool|name|function)\"\\s*:.*?\\}", Pattern.DOTALL).matcher(text);
         while (mJson.find()) {
             parseJsonBlock(mJson.group(), list);
@@ -110,6 +106,9 @@ public final class LlmToolCall {
                     String lname = name.toLowerCase();
                     if (lname.contains("exec") || lname.contains("command") || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
+                    } else if (lname.contains("sql") || lname.contains("query") || lname.contains("db")) {
+                        if (arr.length() > 0) args.put("connection", arr.optString(0));
+                        if (arr.length() > 1) args.put("sql", arr.optString(1));
                     } else {
                         if (arr.length() > 0) args.put("path", arr.optString(0));
                     }
@@ -120,6 +119,9 @@ public final class LlmToolCall {
                     if (obj.has("path")) args.put("path", obj.optString("path"));
                     if (obj.has("query")) args.put("query", obj.optString("query"));
                     if (obj.has("command")) args.put("command", obj.optString("command"));
+                    if (obj.has("connection")) args.put("connection", obj.optString("connection"));
+                    if (obj.has("sql")) args.put("sql", obj.optString("sql"));
+                    if (obj.has("db")) args.put("db", obj.optString("db"));
                 }
 
                 list.add(new LlmToolCall(name, args));
@@ -135,12 +137,10 @@ public final class LlmToolCall {
         boolean isWin = CommandExecutor.isWindows();
 
         String path = args.optString("path", args.optString("target", args.optString("directory", "."))).trim();
-        // Очищаем путь от лишнего экранирования, которое любит добавлять модель
         if (isWin) {
             path = path.replace("\\\\\\\\", "\\").replace("\\\\", "\\");
         }
 
-        // list_directory / glob -> exec:dir / exec:ls
         if (lname.equals("list_directory") || lname.equals("list_dir") || lname.equals("ls") || lname.equals("dir")) {
             if (path.isEmpty()) path = ".";
             return "exec:" + (isWin ? "dir " : "ls -la ") + path;
@@ -151,13 +151,11 @@ public final class LlmToolCall {
             return "exec:" + (isWin ? "dir " : "ls ") + path;
         }
 
-        // read_file -> show:<path>
         if (lname.equals("read_file") || lname.equals("read") || lname.equals("cat") || lname.equals("view_file")) {
             if (path.isEmpty()) return null;
             return "show:" + path;
         }
 
-        // search_files -> grep:<pattern> in <path>
         if (lname.equals("search_files") || lname.equals("grep") || lname.equals("find_in_files") || lname.equals("search")) {
             String p = args.optString("pattern", args.optString("query", args.optString("text", ""))).trim();
             if (p.isEmpty()) return null;
@@ -165,20 +163,32 @@ public final class LlmToolCall {
             return "grep:" + p + " in " + path;
         }
 
-        // execute_command -> exec:<cmd>
         if (lname.equals("execute_command") || lname.equals("exec") || lname.equals("run_command") || lname.equals("shell") || lname.equals("cmd")) {
             String cmd = args.optString("command", args.optString("cmd", "")).trim();
             if (cmd.isEmpty()) return null;
-            // Очищаем команду от лишних слешей тоже
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
         }
 
-        // fetch_url -> curl:<args>
         if (lname.equals("fetch_url") || lname.equals("curl") || lname.equals("http_get")) {
             String url = args.optString("url", "").trim();
             if (url.isEmpty()) return null;
             return "curl:" + url;
+        }
+
+        // sql / query_database / run_sql / execute_sql / db_query
+        if (lname.equals("sql") || lname.equals("query_database")
+                || lname.equals("run_sql") || lname.equals("execute_sql")
+                || lname.equals("db_query") || lname.equals("query_db")) {
+            String conn = args.optString("connection",
+                    args.optString("db",
+                            args.optString("database",
+                                    args.optString("name", "")))).trim();
+            String sql = args.optString("sql",
+                    args.optString("query",
+                            args.optString("statement", ""))).trim();
+            if (conn.isEmpty() || sql.isEmpty()) return null;
+            return "sql:" + conn + " " + sql;
         }
 
         return null;

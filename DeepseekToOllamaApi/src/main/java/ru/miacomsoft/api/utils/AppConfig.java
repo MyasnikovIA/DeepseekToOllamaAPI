@@ -31,6 +31,11 @@ public final class AppConfig {
     /** Максимум итераций "запрос → fetch → уточнение" на одно сообщение. */
     public static final int     DEFAULT_MAX_FETCH_ITERATIONS = 3;
 
+    /** LLM может обращаться к именованным подключениям БД через sql:<name> <query>. */
+    public static final boolean DEFAULT_ALLOW_LLM_DB        = true;
+    /** LLM может выполнять write-запросы (INSERT/UPDATE/DELETE/DDL). По умолчанию — только read. */
+    public static final boolean DEFAULT_ALLOW_LLM_DB_WRITE  = false;
+
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
@@ -55,10 +60,15 @@ public final class AppConfig {
     public final boolean      allowLlmExec;
     public final int          maxFetchIterations;
 
+    public final boolean      allowLlmDb;
+    public final boolean      allowLlmDbWrite;
+    public final JSONArray    dbConnections;
+
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
                       boolean think, long maxFileStorageBytes, String sourcePath,
-                      boolean allowLlmFetch, boolean allowLlmExec, int maxFetchIterations) {
+                      boolean allowLlmFetch, boolean allowLlmExec, int maxFetchIterations,
+                      boolean allowLlmDb, boolean allowLlmDbWrite, JSONArray dbConnections) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -70,6 +80,9 @@ public final class AppConfig {
         this.allowLlmFetch = allowLlmFetch;
         this.allowLlmExec = allowLlmExec;
         this.maxFetchIterations = maxFetchIterations;
+        this.allowLlmDb = allowLlmDb;
+        this.allowLlmDbWrite = allowLlmDbWrite;
+        this.dbConnections = dbConnections;
     }
 
     public static AppConfig current() { return current; }
@@ -88,7 +101,10 @@ public final class AppConfig {
                 null,
                 DEFAULT_ALLOW_LLM_FETCH,
                 DEFAULT_ALLOW_LLM_EXEC,
-                DEFAULT_MAX_FETCH_ITERATIONS);
+                DEFAULT_MAX_FETCH_ITERATIONS,
+                DEFAULT_ALLOW_LLM_DB,
+                DEFAULT_ALLOW_LLM_DB_WRITE,
+                new JSONArray());
     }
 
     public static AppConfig load(String[] args) {
@@ -169,6 +185,9 @@ public final class AppConfig {
                 + "  \"allow_llm_exec\": " + DEFAULT_ALLOW_LLM_EXEC + ",\n"
                 + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
                 + "  \"max_file_storage_mb\": " + DEFAULT_MAX_FILE_STORAGE_MB + ",\n"
+                + "  \"allow_llm_db\": " + DEFAULT_ALLOW_LLM_DB + ",\n"
+                + "  \"allow_llm_db_write\": " + DEFAULT_ALLOW_LLM_DB_WRITE + ",\n"
+                + "  \"db_connections\": [],\n"
                 + "  \"inline_extensions\": [\n"
                 + "    " + exts + "\n"
                 + "  ]\n"
@@ -239,6 +258,11 @@ public final class AppConfig {
             }
             long maxFileStorageBytes = maxStorageMb * 1024 * 1024;
 
+            boolean allowLlmDb = o.optBoolean("allow_llm_db", DEFAULT_ALLOW_LLM_DB);
+            boolean allowLlmDbWrite = o.optBoolean("allow_llm_db_write", DEFAULT_ALLOW_LLM_DB_WRITE);
+            JSONArray dbConnections = o.optJSONArray("db_connections");
+            if (dbConnections == null) dbConnections = new JSONArray();
+
             Log.info(LogSubsystem.CONFIG, "think: " + think + (o.has("think") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "allow_llm_fetch: " + allowLlmFetch
                     + (o.has("allow_llm_fetch") ? " (явно)" : " (по умолчанию)")
@@ -246,6 +270,12 @@ public final class AppConfig {
                     + (o.has("allow_llm_exec") ? " (явно)" : " (по умолчанию)")
                     + ", max_fetch_iterations: " + maxFetchIterations
                     + (o.has("max_fetch_iterations") ? " (явно)" : " (по умолчанию)"));
+            Log.info(LogSubsystem.CONFIG, "allow_llm_db: " + allowLlmDb
+                    + (o.has("allow_llm_db") ? " (явно)" : " (по умолчанию)")
+                    + ", allow_llm_db_write: " + allowLlmDbWrite
+                    + (o.has("allow_llm_db_write") ? " (явно)" : " (по умолчанию)")
+                    + ", db_connections: " + dbConnections.length()
+                    + (o.has("db_connections") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "max_file_storage_mb: " + maxStorageMb + (o.has("max_file_storage_mb") ? " (явно)" : " (по умолчанию)"));
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
@@ -258,7 +288,10 @@ public final class AppConfig {
                     path.toAbsolutePath().toString(),
                     allowLlmFetch,
                     allowLlmExec,
-                    maxFetchIterations);
+                    maxFetchIterations,
+                    allowLlmDb,
+                    allowLlmDbWrite,
+                    dbConnections);
         } catch (IOException | RuntimeException e) {
             if (required) {
                 Log.error(LogSubsystem.CONFIG, "FATAL: не удалось прочитать " + path + ": " + e.getMessage());
@@ -336,6 +369,9 @@ public final class AppConfig {
                 + ", allowLlmFetch=" + allowLlmFetch
                 + ", allowLlmExec=" + allowLlmExec
                 + ", maxFetchIterations=" + maxFetchIterations
+                + ", allowLlmDb=" + allowLlmDb
+                + ", allowLlmDbWrite=" + allowLlmDbWrite
+                + ", dbConnections=" + (dbConnections == null ? 0 : dbConnections.length())
                 + ", maxFileStorageMb=" + (maxFileStorageBytes / 1024 / 1024)
                 + ", source=" + (sourcePath == null ? "<defaults>" : sourcePath)
                 + '}';

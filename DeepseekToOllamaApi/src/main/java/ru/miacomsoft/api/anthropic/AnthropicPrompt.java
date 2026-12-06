@@ -1,11 +1,15 @@
 package ru.miacomsoft.api.anthropic;
 
+import ru.miacomsoft.api.db.DbConnectionInfo;
+import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.core.RuntimeState;
 
+import java.util.List;
+
 /**
  * Anthropic-промпт: [FETCH-PROTOCOL] — инструкция использовать текстовые
- * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep: для запроса
+ * директивы [FETCH] read:/readdir:/curl:/exec:/show:/grep:/sql: для запроса
  * дополнительного контекста перед ответом.
  *
  * Используется, когда клиент НЕ передаёт tools[] (то есть не просит
@@ -13,6 +17,8 @@ import ru.miacomsoft.api.core.RuntimeState;
  *
  * Весь видимый текст протокола (HEADER, VISIBLE_BASE, EXEC_BLOCK,
  * WHEN_TO_USE, PATHS, EXAMPLES) и osBlock() живут здесь, в anthropic-пакете.
+ * dbBlock() добавляется динамически, если включён allow_llm_db и есть
+ * зарегистрированные подключения.
  */
 public final class AnthropicPrompt {
 
@@ -32,7 +38,8 @@ public final class AnthropicPrompt {
             "",
             "     [FETCH] read:<path>            — load a single text file",
             "     [FETCH] readdir:<path>         — load all text files in a directory",
-            "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)");
+            "     [FETCH] curl:<curl-args>       — fetch via system curl (GET/POST/headers/etc.)",
+            "     [FETCH] sql:<name> <SELECT ...>— run a SQL query against a named DB connection");
 
     private static final String VISIBLE_BASE = String.join("\n",
             "",
@@ -59,6 +66,7 @@ public final class AnthropicPrompt {
             "       does not need to see it.",
             "     • show: — when you want to PRESENT a file's contents to the user.",
             "     • grep: — when you need to FIND where some symbol lives.",
+            "     • sql:  — when you need data from a relational database (see DATABASES below).",
             "     • exec: (if available) — when you need to inspect runtime state.",
             "     • If you just need to list files, use `exec:dir <path>` (Windows) or `exec:ls -la <path>` (Unix).");
 
@@ -76,6 +84,7 @@ public final class AnthropicPrompt {
             "  [FETCH] read:@../config/settings.xml",
             "  [FETCH] grep:executeCapture in C:\\\\proj\\\\src",
             "  [FETCH] show:@../config/settings.xml",
+            "  [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42",
             "",
             "If you do not need additional context, answer normally and do NOT emit any",
             "[FETCH] directives.",
@@ -108,10 +117,48 @@ public final class AnthropicPrompt {
         }
         protocol.append("\n").append(WHEN_TO_USE);
         protocol.append("\n").append(PATHS);
+
+        String db = dbBlock();
+        if (!db.isEmpty()) {
+            protocol.append("\n").append(db);
+        }
+
         protocol.append("\n").append(EXAMPLES);
 
         if (base.isEmpty()) return protocol.toString();
         return base + "\n\n" + protocol;
+    }
+
+    /**
+     * Блок DATABASES — перечисляет доступные именованные подключения и
+     * пример вызова через [FETCH] sql:<name> <query>.
+     * Пустая строка, если allow_llm_db=false или нет подключений.
+     */
+    private static String dbBlock() {
+        AppConfig cfg = AppConfig.current();
+        if (!cfg.allowLlmDb) return "";
+
+        List<DbConnectionInfo> connections = DbRegistry.list();
+        if (connections.isEmpty()) return "";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("\nDATABASES (read-only query access via [FETCH]):\n");
+        sb.append("You may run SQL against named database connections:\n");
+        sb.append("  [FETCH] sql:<connection-name> <SQL query>\n");
+        sb.append("Example: [FETCH] sql:prod SELECT id, name FROM users WHERE id = 42\n");
+        sb.append("Available connections:\n");
+        for (DbConnectionInfo c : connections) {
+            sb.append("  - ").append(c.name)
+                    .append(" (").append(c.effectiveType()).append(")\n");
+        }
+        if (!cfg.allowLlmDbWrite) {
+            sb.append("You are RESTRICTED to read-only SELECT/SHOW/DESCRIBE-style queries. ")
+                    .append("INSERT/UPDATE/DELETE/DDL will be rejected.\n");
+        } else {
+            sb.append("Write queries (INSERT/UPDATE/DELETE/DDL) are ALLOWED — use with caution.\n");
+        }
+        sb.append("Result is injected as an `=== SQL START/END ===` block with columns and rows.");
+        return sb.toString();
     }
 
     /** Блок SHELL ENVIRONMENT — только для fetch-protocol (в tool-mode свой формат). */
