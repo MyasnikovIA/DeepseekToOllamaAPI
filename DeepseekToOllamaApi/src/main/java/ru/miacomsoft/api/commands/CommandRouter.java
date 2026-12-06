@@ -25,6 +25,7 @@ public final class CommandRouter {
             new MacroCommand(),
             new LogCommand(),
             new DbCommand(),
+            new DdlCommand(),        // <--- НОВАЯ КОМАНДА ЗДЕСЬ
             new EmbedCommand(),
             new MemoryCommand()
     );
@@ -36,8 +37,8 @@ public final class CommandRouter {
             new ExecCommand(),
             new ShowCommand(),
             new GrepCommand(),
-            new SqlCommand(),        // Теперь SqlCommand идет первым
-            new SqlBlockExpander(),  // Затем SqlBlockExpander
+            new SqlCommand(),
+            new SqlBlockExpander(),
             new RecallCommand(),
             new RememberCommand()
     );

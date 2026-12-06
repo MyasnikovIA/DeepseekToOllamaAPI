@@ -41,6 +41,15 @@
             <artifactId>ojdbc11</artifactId>
             <version>23.5.0.24.07</version>
         </dependency>
+
+        <!-- Oracle i18n support for Cyrillic (CL8MSWIN1251) -->
+        <!-- Без этой библиотеки возникает ошибка ORA-17056 при чтении русских символов -->
+        <dependency>
+            <groupId>com.oracle.database.nls</groupId>
+            <artifactId>orai18n</artifactId>
+            <version>23.5.0.24.07</version>
+        </dependency>
+
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
