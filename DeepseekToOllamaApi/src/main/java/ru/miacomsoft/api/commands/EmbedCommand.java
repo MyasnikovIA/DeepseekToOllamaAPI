@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpExchange;
 import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.core.OllamaClient;
+import ru.miacomsoft.api.utils.Log;
+import ru.miacomsoft.api.utils.LogSubsystem;
 import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;
@@ -23,6 +25,11 @@ import java.util.Locale;
  *
  * Активная embedding-модель хранится в MemoryService (отдельно от активной
  * chat-модели RuntimeState). Команда "model:" не влияет на embeddings.
+ *
+ * Перехват: matches() срабатывает на "embed", "embed:", "embed:list",
+ * "embed: list" и т.п. — то есть префикс "embed:" без обязательного пробела.
+ * Это гарантирует, что запрос НЕ уйдёт в LLM, а выполнится в приложении:
+ * OllamaClient.getModelsInfo() → /api/tags → фильтр по isEmbedding/isLikelyEmbedding.
  */
 public class EmbedCommand implements Command {
 
@@ -30,8 +37,7 @@ public class EmbedCommand implements Command {
     public boolean matches(String input) {
         String lower = input.toLowerCase(Locale.ROOT);
         return lower.equals("embed")
-                || lower.equals("embed:")
-                || lower.startsWith("embed: ");
+                || lower.startsWith("embed:");
     }
 
     @Override
@@ -57,6 +63,20 @@ public class EmbedCommand implements Command {
 
             if (args.isEmpty() || lowerArgs.equals("list") || lowerArgs.equals("list-all")) {
                 boolean onlyEmb = !lowerArgs.equals("list-all");
+
+                // Явный маркер перехвата: из лога видно, что команда ушла
+                // в приложение, а не в LLM. Считаем «кандидатов в embed»
+                // той же эвристикой, что и buildListText, чтобы цифры совпадали.
+                long embCount = 0;
+                for (OllamaClient.ModelInfo m : installed) {
+                    if (m.isEmbedding || isLikelyEmbedding(m.name)) embCount++;
+                }
+                Log.info(LogSubsystem.EMBED,
+                        "embed:list intercepted — Ollama /api/tags → " + installed.size()
+                                + " model(s), of which " + embCount
+                                + " look like embedding-type; filter="
+                                + (onlyEmb ? "embedding-only" : "all"));
+
                 sse.textDelta(buildListText(installed, current, onlyEmb));
             } else if (lowerArgs.equals("current")) {
                 sse.textDelta("**Current embedding model:** `"
