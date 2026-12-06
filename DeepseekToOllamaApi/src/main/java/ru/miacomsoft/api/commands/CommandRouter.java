@@ -26,6 +26,7 @@ public final class CommandRouter {
 
     private static final List<Command> COMMANDS = List.of(
             new HelpCommand(),
+            new ConfigCommand(),
             new ShCommand(),
             new CdCommand(),
             new ShutdownCommand(),
