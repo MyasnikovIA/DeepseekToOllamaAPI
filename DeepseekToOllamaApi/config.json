@@ -159,6 +159,7 @@
   // Остальные — как бинарь (передаётся только пометка об имени).
   // Добавьте "*" в список, чтобы разрешить все расширения.
   "inline_extensions": [
+    "*",
     "bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
     , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
     , "ini", "java", "js", "json", "jsx", "kt", "kts", "less", "smali"

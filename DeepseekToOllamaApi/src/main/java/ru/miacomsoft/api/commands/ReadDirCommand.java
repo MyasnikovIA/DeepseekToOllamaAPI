@@ -18,16 +18,14 @@ import java.util.stream.Stream;
 
 /**
  * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге (рекурсивно).
- * ОГРАНИЧЕНИЯ СНЯТЫ (зависит только от RAM и контекста LLM).
+ * Показывает прогресс загрузки каждого файла в чате.
  */
 public class ReadDirCommand implements ContextExpander {
 
-    // Ограничения сняты (установлены максимальные значения)
+    // Ограничения сняты
     private static final long MAX_TOTAL_BYTES = Long.MAX_VALUE;
     private static final long MAX_PER_FILE_BYTES = Long.MAX_VALUE;
     private static final int  MAX_FILES = Integer.MAX_VALUE;
-
-    private static final int UI_DISPLAY_LIMIT = 50; // Сколько файлов максимум показывать в чате
 
     @Override
     public boolean matches(String input) {
@@ -92,29 +90,8 @@ public class ReadDirCommand implements ContextExpander {
 
         RuntimeState.setLastReadDirectory(dir.toString());
 
-        // Выводим список загруженных файлов в чат
         if (sink != null) {
-            sink.onOutput("📁 **Loaded files from** `" + dir + "` *(recursive)*:\n");
-            long totalSize = 0;
-            int displayed = 0;
-
-            for (Path f : files) {
-                String relPath = dir.relativize(f).toString().replace('\\', '/');
-                long sz = safeSize(f);
-                totalSize += sz;
-
-                // Ограничиваем вывод в UI, чтобы не повесить браузер
-                if (displayed < UI_DISPLAY_LIMIT) {
-                    sink.onOutput("- `" + relPath + "` (" + formatSize(sz) + ")\n");
-                    displayed++;
-                }
-            }
-
-            if (files.size() > UI_DISPLAY_LIMIT) {
-                sink.onOutput("- *... and " + (files.size() - UI_DISPLAY_LIMIT) + " more files*\n");
-            }
-
-            sink.onOutput("\n📊 **Total:** " + files.size() + " file(s), " + formatSize(totalSize) + "\n\n");
+            sink.onOutput("📁 **Reading files from** `" + dir + "` *(recursive)*...\n\n");
         }
 
         StringBuilder sb = new StringBuilder();
@@ -125,11 +102,20 @@ public class ReadDirCommand implements ContextExpander {
                 .append("(e.g. `read:@../shared/util.h`).\n\n");
 
         long totalBytes = 0;
+        int count = 0;
+        int processedCount = 0;
+
         for (Path f : files) {
+            count++;
             String name = f.getFileName().toString();
             Path parent = f.getParent();
             String fileDir = parent == null ? dir.toString() : parent.toString();
             String relPath = dir.relativize(f).toString().replace('\\', '/');
+
+            // Выводим прогресс в чат перед чтением файла
+            if (sink != null) {
+                sink.onOutput("⏳ [" + count + "/" + files.size() + "] `" + relPath + "`\n");
+            }
 
             long size;
             try {
@@ -160,17 +146,14 @@ public class ReadDirCommand implements ContextExpander {
 
             if (size > MAX_PER_FILE_BYTES) {
                 sb.append("mtime: ").append(mtime == null ? "?" : mtime).append("\n");
-                sb.append("SKIPPED: file exceeds ").append(MAX_PER_FILE_BYTES)
-                        .append(" bytes — use `read:` to load it explicitly\n");
+                sb.append("SKIPPED: file exceeds limit\n");
                 sb.append("=== FILE END: ").append(f).append(" ===\n\n");
                 continue;
             }
 
             if (totalBytes + size > MAX_TOTAL_BYTES) {
                 sb.append("mtime: ").append(mtime == null ? "?" : mtime).append("\n");
-                sb.append("SKIPPED: total directory size limit ")
-                        .append(MAX_TOTAL_BYTES)
-                        .append(" bytes reached — use `read:` to load it explicitly\n");
+                sb.append("SKIPPED: total directory size limit reached\n");
                 sb.append("=== FILE END: ").append(f).append(" ===\n\n");
                 continue;
             }
@@ -186,6 +169,7 @@ public class ReadDirCommand implements ContextExpander {
             }
 
             totalBytes += size;
+            processedCount++;
             long lines = content.lines().count();
 
             sb.append("lines: ").append(lines).append("\n");
@@ -194,6 +178,10 @@ public class ReadDirCommand implements ContextExpander {
             sb.append(content);
             if (!content.endsWith("\n")) sb.append("\n");
             sb.append("=== FILE END: ").append(f).append(" ===\n\n");
+        }
+
+        if (sink != null) {
+            sink.onOutput("\n📊 **Done!** Processed " + processedCount + " of " + files.size() + " file(s), " + formatSize(totalBytes) + "\n\n");
         }
 
         sb.append("=== DIRECTORY END: ").append(dir).append(" ===\n");
@@ -208,7 +196,7 @@ public class ReadDirCommand implements ContextExpander {
     @Override
     public String getDescription() {
         return "Read all text files in a directory RECURSIVELY and inject them into the chat context. "
-                + "Shows the list of loaded files and total size in the chat. "
+                + "Shows progress for each file and total size in the chat. "
                 + "Empty path = current working directory (see `cd:`).";
     }
 
