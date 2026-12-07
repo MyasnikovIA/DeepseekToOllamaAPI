@@ -48,6 +48,11 @@ export const en = {
   mermaidLoading: 'Rendering diagram...',
   mermaidRenderFail: 'Mermaid rendering failed.',
   mermaidSwitchLabel: 'Toggle between Mermaid diagram and code',
+  // --- Новые ключи для HTML предпросмотра ---
+  htmlPreview: 'Preview',
+  htmlCode: 'Code',
+  htmlPreviewTitle: 'HTML preview',
+  // -----------------------------------------
   toolSearchIntro: 'Searching for',
   messageSearching: 'Searching...',
   imageSearching: 'Searching by image...',

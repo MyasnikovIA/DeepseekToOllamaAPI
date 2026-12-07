@@ -1,0 +1,16 @@
+.frame {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  max-height: 80vh;
+  border: none;
+  background: #fff;
+  color-scheme: light;
+  /* srcdoc → about:srcdoc, свой белый фон как у обычной страницы */
+}
+
+/* Тёмная тема не должна «просвечивать» сквозь iframe: страница из ответа LLM
+   рисует себя сама, поэтому принудительно оставляем светлый фон контейнера. */
+[data-ds-dark-theme] .frame {
+  background: #fff;
+}

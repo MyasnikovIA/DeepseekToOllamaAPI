@@ -10,12 +10,37 @@ import type {
 } from 'mdast'
 import { CitationLink } from '../search/CitationLink.js'
 import { CodeBlock } from './CodeBlock.js'
+import { HtmlPreview } from './HtmlPreview.js'
 import { ImageAsLink, Link } from './Link.js'
 import { InlineMath, MathBlock } from './MathFormula.js'
 
+/** Инлайновый html внутри абзаца — остаётся текстом (как раньше). */
 const Html = memo(function Html({ value }: { value: string }) {
   if (/^<br\s*\/?>$/i.test(value)) {
     return <br />
+  }
+  return <span className="ds-markdown-html">{value}</span>
+})
+
+/**
+ * Признаки того, что блочный html-узел — это «страница», которую надо
+ * отрисовать в iframe, а не выводить как текст.
+ * Простые фрагменты (<details>, <table> без скриптов, одиночные <div>)
+ * сюда не попадают, чтобы не превращать их в iframe.
+ */
+const PAGE_HTML_RE = /<(?:script|style|html|body|head|!doctype)\b/i
+
+/** Блочный html-узел: страница → песочница-iframe, иначе — экранированный текст. */
+const HtmlBlock = memo(function HtmlBlock({ value }: { value: string }) {
+  if (/^<br\s*\/?>$/i.test(value)) {
+    return <br />
+  }
+  if (PAGE_HTML_RE.test(value)) {
+    return (
+      <div className="ds-markdown-html-block">
+        <HtmlPreview html={value} />
+      </div>
+    )
   }
   return <span className="ds-markdown-html">{value}</span>
 })
@@ -176,7 +201,7 @@ const MarkdownBlockContentOrDefinitionContent = memo(
             </blockquote>
           )
         case 'html':
-          return <Html key={index} value={node.value} />
+          return <HtmlBlock key={index} value={node.value} />
         case 'heading':
           return node.children.length === 0
             ? null

@@ -16,11 +16,20 @@ export const isTranslationKey = (key: unknown): key is TranslationKey =>
 
 const createTranslate =
   (messages: Record<TranslationKey, string>) =>
-  (key: TranslationKey, params?: TranslationParams): string =>
-    messages[key].replace(/\{(\w+)\}/g, (placeholder, name: string) => {
+  (key: TranslationKey, params?: TranslationParams): string => {
+    // Защита от белого экрана: если ключа нет в словаре, берем сам ключ.
+    // Это предотвратит краш приложения из-за `undefined.replace(...)`
+    const template = messages[key] || key
+
+    if (typeof template !== 'string') {
+      return String(key)
+    }
+
+    return template.replace(/\{(\w+)\}/g, (placeholder, name: string) => {
       const value = params?.[name]
       return typeof value === 'string' || typeof value === 'number' ? String(value) : placeholder
     })
+  }
 
 const translators = {
   'zh-CN': createTranslate(zh),

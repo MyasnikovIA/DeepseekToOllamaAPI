@@ -378,3 +378,33 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 14px;
 }
+
+/* HTML-страница из ответа LLM: рендерится в песочнице-iframe (HtmlPreview).
+   Обёртка задаёт рамку и скругление; сам iframe рисует свой фон. */
+.ds-markdown-html-block {
+  margin: 16px 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-markdown-code-block);
+}
+
+.ds-markdown-html-block:first-child {
+  margin-top: 0;
+}
+
+.ds-markdown-html-block:last-child {
+  margin-bottom: 0;
+}
+
+/* Узкая мобильная ширина — убираем горизонтальные отступы, чтобы страница
+   занимала всю доступную ширину сообщения. */
+@media not all and (min-width: 768px) {
+  .ds-markdown-html-block {
+    margin-left: -8px;
+    margin-right: -8px;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+  }
+}

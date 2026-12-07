@@ -10,41 +10,46 @@ import { IconCheckOutline16, IconCopyOutline16 } from '../base/icons.js'
 import { showToast } from '../base/toastState.js'
 import { copyText } from '../../utils/clipboard.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
+import { HtmlPreview } from './HtmlPreview.js'
 import styles from './CodeBlock.module.css'
 
-/** 代码块标题栏：左侧语言名，右侧复制 */
+/** 代码块标题栏：左侧语言名（或视图切换），右侧复制 */
 const CodeInfoRow = ({
   code,
   infostring,
-  showDiagram,
-  onToggleDiagram,
+  showPreview,
+  onTogglePreview,
+  previewLabel,
+  codeLabel,
 }: {
   code: string
   infostring: string
-  showDiagram: boolean
-  onToggleDiagram?: () => void
+  showPreview: boolean
+  onTogglePreview?: () => void
+  previewLabel?: string
+  codeLabel?: string
 }) => {
   const t = useTranslate()
   const [copied, setCopied] = useState(false)
   return (
     <div className={styles.container}>
-      {onToggleDiagram ? (
-        <div className="md-code-block-switch" aria-label={t('mermaidSwitchLabel')}>
+      {onTogglePreview ? (
+        <div className="md-code-block-switch" aria-label={previewLabel}>
           <button
             type="button"
             className={styles.button}
-            aria-pressed={showDiagram}
-            onClick={() => !showDiagram && onToggleDiagram()}
+            aria-pressed={showPreview}
+            onClick={() => !showPreview && onTogglePreview()}
           >
-            {t('mermaidDiagram')}
+            {previewLabel}
           </button>
           <button
             type="button"
             className={styles.button}
-            aria-pressed={!showDiagram}
-            onClick={() => showDiagram && onToggleDiagram()}
+            aria-pressed={!showPreview}
+            onClick={() => showPreview && onTogglePreview()}
           >
-            {t('mermaidCode')}
+            {codeLabel}
           </button>
         </div>
       ) : (
@@ -79,18 +84,24 @@ export const CodeBlock = memo(function CodeBlock({
   infostring: string
   loading?: boolean
 }) {
-  const isMermaid = infostring.toLowerCase() === 'mermaid'
-  const [showDiagram, setShowDiagram] = useState(true)
+  const t = useTranslate()
+  const lang = infostring.toLowerCase()
+  const isMermaid = lang === 'mermaid'
+  // HTML 预览只在回答结束后 включаем: во время стрима srcdoc
+  // пересоздаётся на каждый тик и страница мигает / перезапускает скрипты.
+  const isHtml = lang === 'html' || lang === 'htm'
+  const canPreview = isHtml && !loading
+  const [showPreview, setShowPreview] = useState(true)
   // 语言包注册在全局 Prism 上，每次渲染直接判断；加载完成后触发一次重渲染
   const rerender = useReducer((n: number) => n + 1, 0)[1]
-  const lang = getHighlightLang(infostring)
-  const loaded = lang !== null && isHighlightLoaded(lang)
+  const highlightLang = getHighlightLang(infostring)
+  const loaded = highlightLang !== null && isHighlightLoaded(highlightLang)
   useEffect(() => {
-    if (lang === null || loaded) {
+    if (highlightLang === null || loaded) {
       return
     }
     let unmounted = false
-    loadHighlight(lang).then(() => {
+    loadHighlight(highlightLang).then(() => {
       if (!unmounted) {
         rerender()
       }
@@ -98,23 +109,34 @@ export const CodeBlock = memo(function CodeBlock({
     return () => {
       unmounted = true
     }
-  }, [lang, loaded, rerender])
+  }, [highlightLang, loaded, rerender])
   const renderedHtml = useMemo(() => {
-    const name = lang !== null && loaded ? lang : 'plaintext'
+    const name = highlightLang !== null && loaded ? highlightLang : 'plaintext'
     return Prism.highlight(code, Prism.languages[name], name)
-  }, [code, lang, loaded])
+  }, [code, highlightLang, loaded])
+  const showDiagram = isMermaid && showPreview
+  const showFrame = canPreview && showPreview
+  const toggle = () => setShowPreview((show) => !show)
   return (
     <div className="md-code-block">
       <div className="md-code-block-banner">
         <CodeInfoRow
           code={code}
           infostring={infostring}
-          showDiagram={showDiagram}
-          onToggleDiagram={isMermaid ? () => setShowDiagram((show) => !show) : undefined}
+          showPreview={showPreview}
+          onTogglePreview={
+            isMermaid || canPreview ? toggle : undefined
+          }
+          previewLabel={
+            isMermaid ? t('mermaidDiagram') : isHtml ? t('htmlPreview') : undefined
+          }
+          codeLabel={isMermaid ? t('mermaidCode') : isHtml ? t('htmlCode') : undefined}
         />
       </div>
-      {isMermaid && showDiagram ? (
+      {showDiagram ? (
         <MermaidDiagram code={code} loading={loading} />
+      ) : showFrame ? (
+        <HtmlPreview html={code} />
       ) : (
         <pre dangerouslySetInnerHTML={{ __html: renderedHtml }}></pre>
       )}

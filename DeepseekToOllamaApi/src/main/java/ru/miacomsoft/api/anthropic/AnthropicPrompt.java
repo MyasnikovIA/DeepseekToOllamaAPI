@@ -49,6 +49,7 @@ public final class AnthropicPrompt {
             protocol.append("\n").append(workspaceBlock());
         }
 
+        protocol.append("\n").append(htmlPreviewBlock());
         protocol.append("\n").append(codeStyleBlock());
         protocol.append("\n").append(examplesBlock(conn));
 
@@ -199,6 +200,97 @@ public final class AnthropicPrompt {
                 "          System.out.println(\"Hello\");",
                 "      }",
                 "  }");
+    }
+
+    /**
+     * Интерактивный HTML-ответ: fenced-блок ```html``` рендерится в чате
+     * как песочница-iframe с исполняемым JavaScript.
+     * Это НЕ [FETCH]-директива — обычный markdown fenced code block.
+     */
+    private static String htmlPreviewBlock() {
+        return String.join("\n",
+                "",
+                "INTERACTIVE HTML IN THE RESPONSE — IMPORTANT:",
+                "  In addition to [FETCH] directives, you can output part of your answer as a",
+                "  live HTML page. The chat client renders such a page inside a sandboxed",
+                "  <iframe> directly in the conversation, and JavaScript inside it WILL execute.",
+                "",
+                "HOW (this is NOT a [FETCH] directive — it is a normal fenced code block):",
+                "  Put the page between an opening fence ```html and a closing fence ``` on",
+                "  their own lines. Everything in between becomes the iframe's srcDoc.",
+                "  Example layout:",
+                "",
+                "    ```html",
+                "    <!DOCTYPE html>",
+                "    <html>... your page ...</html>",
+                "    ```",
+                "",
+                "WHEN TO USE a ```html block:",
+                "  • calculators, converters, generators;",
+                "  • charts / diagrams (canvas, SVG, Chart.js via CDN);",
+                "  • animations and small games;",
+                "  • forms with client-side validation and handling;",
+                "  • widgets: timer, counter, todo list, color picker, etc.;",
+                "  • any data visualization that does not fit a markdown table.",
+                "",
+                "WHEN NOT TO USE:",
+                "  • plain text, lists, tables, non-HTML code — format those as usual;",
+                "  • if the user asks to SHOW the HTML source, give it inline or in a",
+                "    ```text block — a ```html block would be EXECUTED, not displayed;",
+                "  • if no interactivity is needed — do not create an iframe just for looks.",
+                "",
+                "SANDBOX CONSTRAINTS — the iframe is isolated from the host application:",
+                "  • ALLOWED: alert / confirm / prompt, canvas, Web Storage *inside the iframe*,",
+                "    fetch/XHR to public CORS-enabled APIs, forms, downloads, popups.",
+                "  • FORBIDDEN: access to the parent document, its localStorage or cookies,",
+                "    same-origin requests to the app's own backend. The iframe origin is `null`.",
+                "    Do NOT try to read or write the host application's state — it will fail.",
+                "",
+                "AUTHORING GUIDELINES:",
+                "  • Prefer self-contained pages: inline <style> and <script>. If you need a",
+                "    third-party library (Chart.js, D3, etc.), load it from a pinned-version",
+                "    CDN URL (e.g. https://cdn.jsdelivr.net/npm/chart.js@4.4.0/...).",
+                "  • Start with `<!DOCTYPE html>`, then `<html>`, `<head>` with",
+                "    `<meta charset=\"utf-8\">` and",
+                "    `<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">`,",
+                "    then `<body>`. A bare fragment is also accepted, but a full document",
+                "    gives predictable rendering.",
+                "  • Use a readable base style, e.g. `font-family: system-ui, sans-serif;`,",
+                "    sensible padding, and a light background — the iframe does NOT inherit",
+                "    the chat's theme.",
+                "  • Make the page responsive: `width: 100%`, `box-sizing: border-box`,",
+                "    avoid fixed pixel widths that overflow on mobile.",
+                "  • A short natural-language sentence before and/or after the block helps",
+                "    the user understand what they are looking at.",
+                "",
+                "EXAMPLE — a working counter:",
+                "",
+                "  Here is a small counter you can click:",
+                "",
+                "  ```html",
+                "  <!DOCTYPE html>",
+                "  <html lang=\"en\"><head><meta charset=\"utf-8\">",
+                "  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+                "  <style>",
+                "    body { font-family: system-ui, sans-serif; padding: 16px; margin: 0; }",
+                "    button { padding: 8px 16px; font-size: 16px; cursor: pointer; }",
+                "    #out { margin-top: 12px; font-size: 24px; font-weight: 600; }",
+                "  </style></head>",
+                "  <body>",
+                "    <button id=\"inc\">+1</button>",
+                "    <div id=\"out\">0</div>",
+                "    <script>",
+                "      let n = 0;",
+                "      const out = document.getElementById('out');",
+                "      document.getElementById('inc').onclick = () => { out.textContent = ++n; };",
+                "    </script>",
+                "  </body></html>",
+                "  ```",
+                "",
+                "NOTE on streaming: while your answer is still streaming, the client shows",
+                "the HTML block as source code; the live preview and script execution start",
+                "automatically once generation is complete. Do not emit [FETCH] directives",
+                "in an attempt to \"run\" the page — just output the ```html block.");
     }
 
     /**
