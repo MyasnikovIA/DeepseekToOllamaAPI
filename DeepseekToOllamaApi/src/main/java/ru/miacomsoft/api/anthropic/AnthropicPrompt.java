@@ -39,6 +39,13 @@ public final class AnthropicPrompt {
         protocol.append("\n").append(whenToUseBlock());
         protocol.append("\n").append(pathsBlock());
 
+        // === БРАУЗЕРНЫЕ ВОЗМОЖНОСТИ — ВЫШЕ РАБОТЫ С ФАЙЛАМИ ===
+        // js: и html-предпросмотр должны быть видны модели РАНЬШЕ, чем
+        // громоздкий workspaceBlock(), иначе она выбирает write: вместо js:
+        // для задач вроде «подсвети ссылки на странице».
+        protocol.append("\n").append(htmlPreviewBlock());
+        protocol.append("\n").append(jsBlock());
+
         String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) protocol.append("\n").append(db);
 
@@ -49,7 +56,6 @@ public final class AnthropicPrompt {
             protocol.append("\n").append(workspaceBlock());
         }
 
-        protocol.append("\n").append(htmlPreviewBlock());
         protocol.append("\n").append(codeStyleBlock());
         protocol.append("\n").append(examplesBlock(conn));
 
@@ -133,8 +139,12 @@ public final class AnthropicPrompt {
                 "     • read: / readdir: / curl: — when YOU need the content but the user",
                 "       does not need to see it.",
                 "     • show: — when you want to PRESENT a file's contents to the user.",
-                "     • write: — when you need to CREATE or MODIFY a file (e.g., code, HTML, text).",
-                "       Pass the content starting from the next line. Multiline is supported.",
+                "     • write: — when you need to CREATE a NEW FILE or REWRITE an existing",
+                "       file with a given path. This does NOT affect the user's currently",
+                "       open page in the browser.",
+                "     • js: — when the user asks you to MODIFY, INSPECT or INTERACT with",
+                "       the CURRENTLY OPEN page: highlight, extract, click, scroll, count",
+                "       elements, change styles of live elements. NEVER use write: for these.",
                 "     • delete: — when you need to REMOVE a file.",
                 "     • grep: — when you need to FIND where some symbol lives.",
                 "     • sql:  — when you need data from a relational database (see DATABASES below).",
@@ -168,6 +178,7 @@ public final class AnthropicPrompt {
                 "  <html><body>...</body></html>",
                 "  [FETCH] sql:" + conn + " SELECT id, name FROM users WHERE id = 42",
                 "  [FETCH] recall:key:prod-db",
+                "  [FETCH] js:alert('Hello from LLM')",
                 "",
                 "If you do not need additional context, answer normally and do NOT emit any",
                 "[FETCH] directives.",
@@ -205,7 +216,6 @@ public final class AnthropicPrompt {
     /**
      * Интерактивный HTML-ответ: fenced-блок ```html``` рендерится в чате
      * как песочница-iframe с исполняемым JavaScript.
-     * Это НЕ [FETCH]-директива — обычный markdown fenced code block.
      */
     private static String htmlPreviewBlock() {
         return String.join("\n",
@@ -291,6 +301,73 @@ public final class AnthropicPrompt {
                 "the HTML block as source code; the live preview and script execution start",
                 "automatically once generation is complete. Do not emit [FETCH] directives",
                 "in an attempt to \"run\" the page — just output the ```html block.");
+    }
+
+    /**
+     * Блок правил для выполнения JavaScript в браузере пользователя.
+     * ВАЖНО: этот блок должен идти в промпте ВЫШЕ workspaceBlock(),
+     * иначе LLM склонна выбирать write: вместо js: для задач
+     * «изменить что-то на странице».
+     */
+    private static String jsBlock() {
+        return String.join("\n",
+                "",
+                "JAVASCRIPT IN THE USER'S BROWSER — CRITICAL:",
+                "  You can execute JavaScript in the user's CURRENT browser tab.",
+                "  This is done with the `[FETCH] js:` directive.",
+                "",
+                "  ⚠️  DECISION RULE — READ CAREFULLY:",
+                "  When the user says \"the page\", \"this page\", \"the chat\",",
+                "  \"the links\", \"the buttons\", \"the table on screen\",",
+                "  \"highlight\", \"select\", \"scroll\", \"click\", \"extract\",",
+                "  \"count elements\", \"modify the DOM\", etc. —",
+                "  THEY MEAN THE PAGE CURRENTLY OPEN IN THEIR BROWSER.",
+                "  They do NOT want you to create a new HTML file.",
+                "  Use `[FETCH] js:` to run JS against the CURRENT page.",
+                "",
+                "  ❌ WRONG:  user says \"highlight links\" → [FETCH] write:page.html",
+                "  ✅ RIGHT:  user says \"highlight links\" → [FETCH] js:<code>",
+                "",
+                "HOW TO EXECUTE:",
+                "  • `[FETCH] js:<code>`     — execute raw JS code (terminates the turn).",
+                "  • `[FETCH] js+:<code>`    — execute JS and send the result back to you.",
+                "",
+                "CRITICAL RULE FOR DEFINING FUNCTIONS:",
+                "  If you need to define a function and then execute it, put",
+                "  the ENTIRE code (function definition + the call) INSIDE the directive.",
+                "  Do NOT split: the ```javascript block is just text, not executed.",
+                "",
+                "  ✅ CORRECT:",
+                "    [FETCH] js+",
+                "    function highlightLinks() {",
+                "        document.querySelectorAll('a').forEach(a => a.style.backgroundColor = 'yellow');",
+                "    }",
+                "    highlightLinks();",
+                "",
+                "  ❌ INCORRECT (the function is not defined when js: runs):",
+                "    [FETCH] js+highlightLinks()",
+                "    ```javascript",
+                "    function highlightLinks() { ... }",
+                "    ```",
+                "",
+                "USING SAVED SCRIPTS:",
+                "  You can save reusable scripts to long-term memory and run them later.",
+                "  • SAVE (code goes on the NEXT lines):",
+                "    [FETCH] js:save <script_name> <description>",
+                "    <your_js_code_here>",
+                "  • EXECUTE a saved script:",
+                "    [FETCH] js:<script_name>",
+                "  • LIST saved scripts:",
+                "    [FETCH] js:list",
+                "  • DELETE a script:",
+                "    [FETCH] js:delete <script_name>",
+                "",
+                "  If the user asks for a task that you might already have a script for,",
+                "  first run `[FETCH] js:list`, then `[FETCH] js:<name>` if it matches.",
+                "",
+                "  After implementing a NEW script successfully, consider saving it with",
+                "  `[FETCH] js:save <name> <description>` so you can reuse it later.",
+                "");
     }
 
     /**
@@ -400,7 +477,7 @@ public final class AnthropicPrompt {
         sb.append("    used inside `[FETCH]`. If you need to run them, just output the command\n");
         sb.append("    on its own line (without `[FETCH]`), or ask the user to run it.\n");
         sb.append("  • `[FETCH]` is ONLY for expanders: read:, readdir:, show:, write:, delete:, grep:, curl:, sql:,\n");
-        sb.append("    exec:, recall:, remember:.\n");
+        sb.append("    exec:, recall:, remember:, js:.\n");
 
         sb.append("\nLOCAL FILES VS DATABASE OBJECTS — CRITICAL:\n");
         sb.append("  • `ddl:` is used ONLY for DATABASE objects (Tables, Views, Packages, Functions).\n");
@@ -546,7 +623,7 @@ public final class AnthropicPrompt {
             sb.append("You may also STORE new entries with a directive on its own line:\n");
             sb.append("  [FETCH] remember:<key> = <value>\n");
             sb.append("  [FETCH] remember:<key> <category> = <value>\n");
-            sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\", \"named_directory\".\n");
+            sb.append("Typical categories: \"text\" (default), \"command\", \"db_connection\", \"named_directory\", \"js_script\".\n");
             sb.append("Category `db_connection` additionally auto-registers the value in the ");
             sb.append("database registry (see DATABASES block above). Value format for that case: ");
             sb.append("`jdbc:<url> user=<u> password=<p> [type=<oracle|postgresql|sqlite>]`.\n");

@@ -11,9 +11,9 @@ import { showToast } from '../base/toastState.js'
 import { copyText } from '../../utils/clipboard.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
 import { HtmlPreview } from './HtmlPreview.js'
+import { JsExecutor } from './JsExecutor.js'
 import styles from './CodeBlock.module.css'
 
-/** 代码块标题栏：左侧语言名（或视图切换），右侧复制 */
 const CodeInfoRow = ({
   code,
   infostring,
@@ -74,7 +74,6 @@ const CodeInfoRow = ({
   )
 }
 
-/** 代码块：语言包按需加载，不支持或尚未加载的语言按纯文本显示 */
 export const CodeBlock = memo(function CodeBlock({
   code,
   infostring,
@@ -87,15 +86,17 @@ export const CodeBlock = memo(function CodeBlock({
   const t = useTranslate()
   const lang = infostring.toLowerCase()
   const isMermaid = lang === 'mermaid'
-  // HTML 预览只在回答结束后 включаем: во время стрима srcdoc
-  // пересоздаётся на каждый тик и страница мигает / перезапускает скрипты.
   const isHtml = lang === 'html' || lang === 'htm'
-  const canPreview = isHtml && !loading
+  const isJsExec = lang === 'js-exec'
+
+  // JS и HTML выполняем только после завершения стрима
+  const canPreview = (isHtml || isJsExec) && !loading
   const [showPreview, setShowPreview] = useState(true)
-  // 语言包注册在全局 Prism 上，每次渲染直接判断；加载完成后触发一次重渲染
+
   const rerender = useReducer((n: number) => n + 1, 0)[1]
   const highlightLang = getHighlightLang(infostring)
   const loaded = highlightLang !== null && isHighlightLoaded(highlightLang)
+
   useEffect(() => {
     if (highlightLang === null || loaded) {
       return
@@ -110,13 +111,18 @@ export const CodeBlock = memo(function CodeBlock({
       unmounted = true
     }
   }, [highlightLang, loaded, rerender])
+
   const renderedHtml = useMemo(() => {
     const name = highlightLang !== null && loaded ? highlightLang : 'plaintext'
     return Prism.highlight(code, Prism.languages[name], name)
   }, [code, highlightLang, loaded])
+
   const showDiagram = isMermaid && showPreview
-  const showFrame = canPreview && showPreview
+  const showFrame = isHtml && canPreview && showPreview
+  const showJs = isJsExec && canPreview && showPreview
+
   const toggle = () => setShowPreview((show) => !show)
+
   return (
     <div className="md-code-block">
       <div className="md-code-block-banner">
@@ -125,18 +131,20 @@ export const CodeBlock = memo(function CodeBlock({
           infostring={infostring}
           showPreview={showPreview}
           onTogglePreview={
-            isMermaid || canPreview ? toggle : undefined
+            isMermaid || (isHtml && canPreview) || (isJsExec && canPreview) ? toggle : undefined
           }
           previewLabel={
-            isMermaid ? t('mermaidDiagram') : isHtml ? t('htmlPreview') : undefined
+            isMermaid ? t('mermaidDiagram') : isHtml ? t('htmlPreview') : isJsExec ? t('jsExecTitle') : undefined
           }
-          codeLabel={isMermaid ? t('mermaidCode') : isHtml ? t('htmlCode') : undefined}
+          codeLabel={isMermaid ? t('mermaidCode') : isHtml ? t('htmlCode') : isJsExec ? t('jsCode') : undefined}
         />
       </div>
       {showDiagram ? (
         <MermaidDiagram code={code} loading={loading} />
       ) : showFrame ? (
         <HtmlPreview html={code} />
+      ) : showJs ? (
+        <JsExecutor code={code} />
       ) : (
         <pre dangerouslySetInnerHTML={{ __html: renderedHtml }}></pre>
       )}

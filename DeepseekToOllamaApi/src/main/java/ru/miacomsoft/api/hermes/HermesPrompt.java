@@ -50,6 +50,9 @@ public final class HermesPrompt {
                 "",
                 "ACTIVE database connection name for examples: `" + conn + "`"));
 
+        // === БРАУЗЕРНЫЕ ВОЗМОЖНОСТИ — ВЫШЕ РАБОТЫ С ФАЙЛАМИ ===
+        sb.append("\n").append(jsBlock());
+
         String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) sb.append("\n").append(db);
 
@@ -124,6 +127,64 @@ public final class HermesPrompt {
                 "          System.out.println(\"Hello\");",
                 "      }",
                 "  }");
+    }
+
+    /**
+     * Блок правил для выполнения JavaScript в браузере.
+     * ВАЖНО: должен идти в промпте ВЫШЕ workspaceBlock(), иначе LLM
+     * выбирает write: вместо js: для задач «изменить страницу».
+     */
+    private static String jsBlock() {
+        return String.join("\n",
+                "JAVASCRIPT IN THE USER'S BROWSER — CRITICAL:",
+                "  You can execute JavaScript in the user's CURRENT browser tab",
+                "  via the text directive `[FETCH] js:`.",
+                "",
+                "  ⚠️  DECISION RULE — READ CAREFULLY:",
+                "  When the user says \"the page\", \"this page\", \"the chat\",",
+                "  \"the links\", \"the buttons\", \"the table on screen\",",
+                "  \"highlight\", \"select\", \"scroll\", \"click\", \"extract\",",
+                "  \"count elements\", \"modify the DOM\", etc. —",
+                "  THEY MEAN THE PAGE CURRENTLY OPEN IN THEIR BROWSER.",
+                "  They do NOT want you to create a new HTML file.",
+                "  Use `[FETCH] js:` to run JS against the CURRENT page.",
+                "",
+                "  ❌ WRONG:  user says \"highlight links\" → [FETCH] write:page.html",
+                "  ✅ RIGHT:  user says \"highlight links\" → [FETCH] js:<code>",
+                "",
+                "HOW TO EXECUTE:",
+                "  • `[FETCH] js:<code>`     — execute raw JS code (terminates the turn).",
+                "  • `[FETCH] js+:<code>`    — execute JS and send the result back to you.",
+                "",
+                "CRITICAL RULE FOR DEFINING FUNCTIONS:",
+                "  If you need to define a function and then execute it, put",
+                "  the ENTIRE code (function definition + the call) INSIDE the directive.",
+                "  Do NOT split: the ```javascript block is just text, not executed.",
+                "",
+                "  ✅ CORRECT:",
+                "    [FETCH] js+",
+                "    function highlightLinks() {",
+                "        document.querySelectorAll('a').forEach(a => a.style.backgroundColor = 'yellow');",
+                "    }",
+                "    highlightLinks();",
+                "",
+                "  ❌ INCORRECT (the function is not defined when js: runs):",
+                "    [FETCH] js+highlightLinks()",
+                "    ```javascript",
+                "    function highlightLinks() { ... }",
+                "    ```",
+                "",
+                "USING SAVED SCRIPTS:",
+                "  • SAVE (code goes on the NEXT lines):",
+                "    [FETCH] js:save <script_name> <description>",
+                "    <your_js_code_here>",
+                "  • EXECUTE a saved script:",
+                "    [FETCH] js:<script_name>",
+                "  • LIST saved scripts:",
+                "    [FETCH] js:list",
+                "  • DELETE a script:",
+                "    [FETCH] js:delete <script_name>",
+                "");
     }
 
     /**

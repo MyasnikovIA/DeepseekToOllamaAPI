@@ -9,16 +9,6 @@ import ru.miacomsoft.api.utils.LogSubsystem;
 /**
  * Общий утилит для инжекта memory-tools в tools[] OpenAI-/Anthropic-совместимых
  * запросов. Вызывается из OpenAIChatHandler и AnthropicMessagesHandler.
- *
- * Логика инжекта:
- *   - если allow_llm_memory=false или MemoryService выключен — ничего не делаем;
- *   - если tools[] == null или пустой — ничего не делаем;
- *   - добавляем recall_memory, если его ещё нет в tools[];
- *   - добавляем remember_memory, если его ещё нет в tools[] И
- *     allow_llm_memory_write=true.
- *
- * Дополнительно: инструмент remember_memory теперь документирует
- * категорию "api_endpoint" (см. MemoryService.autoRegisterApiEndpoint).
  */
 public final class MemoryTools {
 
@@ -61,7 +51,6 @@ public final class MemoryTools {
         return result;
     }
 
-    /** recall_memory: { mode: "key"|"search", query: "..." }. */
     public static JSONObject buildRecallMemoryTool() {
         JSONObject tool = new JSONObject();
         tool.put("type", "function");
@@ -72,7 +61,7 @@ public final class MemoryTools {
                 "Retrieve entries from long-term memory (SQLite + embeddings). "
                         + "Use mode=\"key\" for exact key lookup, mode=\"search\" for semantic search. "
                         + "Entries can hold notes, connection parameters, config snippets, "
-                        + "API endpoint definitions, command templates.");
+                        + "API endpoint definitions, command templates, and executable JS scripts.");
 
         JSONObject params = new JSONObject();
         params.put("type", "object");
@@ -105,16 +94,6 @@ public final class MemoryTools {
         return tool;
     }
 
-    /**
-     * remember_memory: { key, value, category? }.
-     *
-     * Документированные категории:
-     *   - "text" (по умолчанию)
-     *   - "command"
-     *   - "db_connection"   → авто-регистрация в DbRegistry
-     *   - "api_endpoint"    → авто-регистрация в ApiEndpointRegistry
-     *   - "named_directory" → авто-регистрация в DirectoryRegistry
-     */
     public static JSONObject buildRememberMemoryTool() {
         JSONObject tool = new JSONObject();
         tool.put("type", "function");
@@ -124,14 +103,15 @@ public final class MemoryTools {
         fn.put("description",
                 "Persist a key→value entry in long-term memory. "
                         + "Categories: \"text\" (default), \"command\", "
-                        + "\"db_connection\", \"api_endpoint\", \"named_directory\". "
+                        + "\"db_connection\", \"api_endpoint\", \"named_directory\", \"js_script\". "
                         + "Use category=\"db_connection\" with value like "
                         + "\"jdbc:<url> user=<u> password=<p> [type=<t>]\" — the DB connection "
                         + "will be auto-registered and survive proxy restarts. "
                         + "Use category=\"api_endpoint\" with value like "
                         + "\"url=<url> [api_key=<key>]\" — the LLM-API endpoint will be auto-registered "
                         + "and available via `model:use <key> <model>` and `model:list`. "
-                        + "Use category=\"named_directory\" with value like \"C:\\\\path\\\\to\\\\dir\".");
+                        + "Use category=\"named_directory\" with value like \"C:\\\\path\\\\to\\\\dir\". "
+                        + "Use category=\"js_script\" to save a reusable JavaScript snippet that can be executed in the browser via [FETCH] js:<key>.");
 
         JSONObject params = new JSONObject();
         params.put("type", "object");
@@ -153,7 +133,8 @@ public final class MemoryTools {
         category.put("description",
                 "Optional category tag. Use \"db_connection\" for JDBC connection strings, "
                         + "\"api_endpoint\" for LLM-API endpoints (value: \"url=<url> [api_key=<key>]\"), "
-                        + "\"named_directory\" for filesystem directories.");
+                        + "\"named_directory\" for filesystem directories, "
+                        + "\"js_script\" for executable JavaScript code.");
         props.put("category", category);
 
         params.put("properties", props);

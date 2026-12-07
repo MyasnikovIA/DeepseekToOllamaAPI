@@ -52,6 +52,9 @@ export const en = {
   htmlPreview: 'Preview',
   htmlCode: 'Code',
   htmlPreviewTitle: 'HTML preview',
+  jsExecTitle: 'JavaScript Execution',
+  jsCode: 'Code',
+  jsRunAgain: 'Run Again',
   // -----------------------------------------
   toolSearchIntro: 'Searching for',
   messageSearching: 'Searching...',

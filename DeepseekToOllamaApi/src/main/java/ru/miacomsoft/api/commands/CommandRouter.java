@@ -15,8 +15,8 @@ public final class CommandRouter {
     private static final List<Command> COMMANDS = List.of(
             new HelpCommand(),
             new ConfigCommand(),
-            new WorkspaceCommand(), // <--- НОВАЯ КОМАНДА
-            new DirCommand(),       // <--- НОВАЯ КОМАНДА
+            new WorkspaceCommand(),
+            new DirCommand(),
             new ShCommand(),
             new CdCommand(),
             new ShutdownCommand(),
@@ -45,7 +45,8 @@ public final class CommandRouter {
             new WriteCommand(),
             new DeleteCommand(),
             new RecallCommand(),
-            new RememberCommand()
+            new RememberCommand(),
+            new JsCommand() // <--- НОВАЯ КОМАНДА
     );
 
     private CommandRouter() {}

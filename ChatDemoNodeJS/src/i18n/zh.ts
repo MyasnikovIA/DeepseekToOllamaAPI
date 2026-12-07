@@ -48,6 +48,9 @@ export const zh = {
   htmlPreview: '预览',
   htmlCode: '代码',
   htmlPreviewTitle: 'HTML 预览',
+  jsExecTitle: 'JavaScript 运行',
+  jsCode: '代码',
+  jsRunAgain: '重新运行',
   // -----------------------------------------
   toolSearchIntro: '搜索',
   messageSearching: '搜索中...',
