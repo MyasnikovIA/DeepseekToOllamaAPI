@@ -1,11 +1,17 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
-import { stopReadAloud } from '../../services/speech/readAloud.js'
+import {
+  stopReadAloud,
+  toggleReadAloud,
+  describeReadAloudError,
+  extractPlainText // <-- НОВЫЙ ИМПОРТ
+} from '../../services/speech/readAloud.js'
+import { useSettings } from '../../services/settings.js' // <-- НОВЫЙ ИМПОРТ
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
@@ -17,6 +23,7 @@ import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { useReplyView } from './useReplyView.js'
+import { showToast } from '../base/toastState.js' // <-- НОВЫЙ ИМПОРТ
 import {
   BranchSwitcher,
   type MessageVersions,
@@ -47,7 +54,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   const view = useReplyView(message, streaming)
   const panelEntry = useSearchPanel((state) => state.entry)
   const notice = streaming ? null : describeReply(message)
-  // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
   const refused = message.stopReason === 'refusal'
   const answer = refused ? null : view.answer
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
@@ -56,6 +62,28 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
+
+  const autoRead = useSettings((state) => state.autoRead)
+  const prevStreaming = useRef(streaming)
+  const hasAutoRead = useRef(false)
+
+  // <-- НОВАЯ ЛОГИКА АВТООЗВУЧКИ -->
+  useEffect(() => {
+    // Если стриминг только что закончился, включена автоозвучка, есть текст и это не отказ
+    if (prevStreaming.current && !streaming && autoRead && responseText && !refused) {
+      if (!hasAutoRead.current) {
+        hasAutoRead.current = true
+        const textToRead = extractPlainText(responseText)
+        if (textToRead) {
+          toggleReadAloud(message.id, textToRead, (error) => {
+            showToast(describeReadAloudError(error))
+          })
+        }
+      }
+    }
+    prevStreaming.current = streaming
+  }, [streaming, autoRead, responseText, refused, message.id])
+
   return (
     <div className={styles.message}>
       {refused ? null : (

@@ -13,14 +13,22 @@ import { ReadingBars } from './ReadingBars.js'
 export const ReadAloudButton = ({ messageId, text }: { messageId: string; text: string }) => {
   const t = useTranslate()
   const status = useReadAloud((state) => (state.messageId === messageId ? state.status : 'idle'))
+
+  const handleClick = () => {
+    // Получаем выделенный текст на странице
+    const selection = window.getSelection()?.toString().trim()
+    // Если текст выделен, читаем только его, иначе читаем весь текст сообщения
+    const textToRead = selection || text
+
+    toggleReadAloud(messageId, textToRead, (error) => showToast(describeReadAloudError(error)))
+  }
+
   return (
     <IconButton
       icon={status === 'idle' ? <IconPlayMediaOutline16 /> : <ReadingBars mode={status} />}
       tooltip={status === 'idle' ? t('ttsPlay') : t('ttsStop')}
       tooltipPlacement="bottom"
-      onClick={() =>
-        toggleReadAloud(messageId, text, (error) => showToast(describeReadAloudError(error)))
-      }
+      onClick={handleClick}
     />
   )
 }

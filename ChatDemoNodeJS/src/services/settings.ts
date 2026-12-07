@@ -11,26 +11,28 @@ export type ThemePreference = 'light' | 'dark' | 'system'
 type Settings = {
   apiKey: string | null
   apiOrigin: string
-  ttsOrigin: string        // <-- НОВОЕ ПОЛЕ: Адрес сервиса озвучивания (TTS)
+  ttsOrigin: string
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
   ttsVoice: TtsVoice
   thinking: boolean
   search: boolean
+  autoRead: boolean // <-- НОВОЕ ПОЛЕ
   siderCollapsed: boolean
 }
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
   apiOrigin: 'chat-demo:api-origin',
-  ttsOrigin: 'chat-demo:tts-origin', // <-- НОВЫЙ КЛЮЧ
+  ttsOrigin: 'chat-demo:tts-origin',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
+  autoRead: 'chat-demo:auto-read', // <-- НОВЫЙ КЛЮЧ
   siderCollapsed: 'chat-demo:sider-collapsed',
 } as const
 
@@ -89,15 +91,12 @@ const initialApiOrigin = (): string =>
   normalizeApiOrigin(__API_ORIGIN__) ??
   __API_ORIGIN__
 
-// <-- НОВАЯ ФУНКЦИЯ: Инициализация TTS Origin
 const initialTtsOrigin = (): string => {
   const saved = read(KEYS.ttsOrigin)
   if (saved) {
-    // Если сохранен кастомный адрес, нормализуем его
     const normalized = normalizeApiOrigin(saved)
     if (normalized) return normalized
   }
-  // По умолчанию используем тот же адрес, что и основной API
   return initialApiOrigin()
 }
 
@@ -137,13 +136,14 @@ const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide'
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey) || 'local-dev',
   apiOrigin: initialApiOrigin(),
-  ttsOrigin: initialTtsOrigin(), // <-- ДОБАВЛЕНО
+  ttsOrigin: initialTtsOrigin(),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
+  autoRead: read(KEYS.autoRead) === 'true', // <-- ПО УМОЛЧАНИЮ ВЫКЛЮЧЕНО
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
 
@@ -173,7 +173,6 @@ export const setApiKey = (apiKey: string | null) => {
   useSettings.setState({ apiKey })
 }
 
-/** 保存 API 地址；返回 false 表示地址无效。 */
 export const setApiOrigin = (value: string): boolean => {
   const apiOrigin = normalizeApiOrigin(value)
   if (!apiOrigin) {
@@ -184,7 +183,6 @@ export const setApiOrigin = (value: string): boolean => {
   return true
 }
 
-// <-- НОВАЯ ФУНКЦИЯ: Сохранение TTS Origin
 export const setTtsOrigin = (value: string): boolean => {
   const ttsOrigin = normalizeApiOrigin(value)
   if (!ttsOrigin) {
@@ -203,6 +201,11 @@ export const setThinking = (thinking: boolean) => {
 export const setSearch = (search: boolean) => {
   write(KEYS.search, String(search))
   useSettings.setState({ search })
+}
+
+export const setAutoRead = (autoRead: boolean) => {
+  write(KEYS.autoRead, String(autoRead))
+  useSettings.setState({ autoRead })
 }
 
 export const setSiderCollapsed = (siderCollapsed: boolean) => {

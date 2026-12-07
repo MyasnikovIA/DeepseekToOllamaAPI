@@ -177,6 +177,8 @@ export const en = {
   dragFileDesc: 'Up to {count} files, {size} MB each',
   voiceInput: 'Voice input',
   voiceInputTimer: 'Recording {seconds}s',
+  autoRead: 'Auto read',
+  deactivatedAutoReadTooltip: 'Automatically read response text',
   voiceInputStop: 'Stop recording and transcribe',
   voiceInputCancel: 'Transcribing. Click to cancel',
   voiceInputPermissionDenied:

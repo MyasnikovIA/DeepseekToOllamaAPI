@@ -169,6 +169,8 @@ export const zh = {
   dragFileDesc: '最多 {count} 个，每个 {size}MB',
   voiceInput: '语音输入',
   voiceInputTimer: '录音中 {seconds}s',
+  autoRead: '自动朗读',
+  deactivatedAutoReadTooltip: '回答完成后自动朗读正文',
   voiceInputStop: '结束录音并转写',
   voiceInputCancel: '正在转写，点击取消',
   voiceInputPermissionDenied: '无法使用麦克风，请在浏览器设置中允许访问',
