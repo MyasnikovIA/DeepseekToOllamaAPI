@@ -122,6 +122,14 @@ export const en = {
   apiOriginEdit: 'Edit API URL',
   apiOriginPlaceholder: 'e.g. https://api.deepseek.com',
   apiOriginInvalid: 'Invalid API URL. Enter a full http(s) address.',
+
+  // --- Новые ключи для TTS Origin ---
+  ttsOriginLabel: 'TTS Service URL',
+  ttsOriginEdit: 'Edit TTS Service URL',
+  ttsOriginPlaceholder: 'e.g. http://localhost:8086',
+  ttsOriginInvalid: 'Invalid TTS URL. Enter a full http(s) address.',
+  // -----------------------------------
+
   historyImport: 'Import chat history',
   historyImportConfirm: 'Import',
   historyImportConfirmTitle: 'Import chat history?',

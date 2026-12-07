@@ -117,6 +117,14 @@ export const zh = {
   apiOriginEdit: '修改 API 地址',
   apiOriginPlaceholder: '例如 https://api.deepseek.com',
   apiOriginInvalid: 'API 地址格式无效，请填写 http(s) 开头的完整地址',
+
+  // --- Новые ключи для TTS Origin ---
+  ttsOriginLabel: '语音服务地址',
+  ttsOriginEdit: '修改语音服务地址',
+  ttsOriginPlaceholder: '例如 http://localhost:8086',
+  ttsOriginInvalid: '语音服务地址格式无效，请填写 http(s) 开头的完整地址',
+  // -----------------------------------
+
   historyImport: '导入历史对话',
   historyImportConfirm: '确认导入',
   historyImportConfirmTitle: '确认导入历史对话？',

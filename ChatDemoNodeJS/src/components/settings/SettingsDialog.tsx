@@ -38,8 +38,11 @@ import {
   ApiKeyField,
   ApiOriginConfirm,
   ApiOriginField,
+  TtsOriginConfirm,      // <-- НОВЫЙ ИМПОРТ
+  TtsOriginField,        // <-- НОВЫЙ ИМПОРТ
   useApiKeyEditor,
   useApiOriginEditor,
+  useTtsOriginEditor,    // <-- НОВЫЙ ИМПОРТ
 } from './ApiKeyField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
@@ -75,6 +78,7 @@ const SettingsContent = ({
   // 切换分组不丢失正在输入的 API Key 与 API 地址
   const apiKeyEditor = useApiKeyEditor()
   const apiOriginEditor = useApiOriginEditor()
+  const ttsOriginEditor = useTtsOriginEditor() // <-- НОВЫЙ РЕДАКТОР
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
@@ -119,6 +123,7 @@ const SettingsContent = ({
             <>
               <ApiKeyField editor={apiKeyEditor} />
               <ApiOriginField editor={apiOriginEditor} />
+              <TtsOriginField editor={ttsOriginEditor} /> {/* <-- НОВОЕ ПОЛЕ В UI */}
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -138,6 +143,7 @@ const SettingsContent = ({
               />
               {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
               {isMobile ? <ApiOriginConfirm editor={apiOriginEditor} /> : null}
+              {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null} {/* <-- МОБИЛЬНАЯ КНОПКА */}
             </>
           )}
         </div>

@@ -1,6 +1,7 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
+import ru.miacomsoft.api.python.PythonSession;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.core.OllamaClient;
@@ -46,7 +47,8 @@ public class SysCommand implements Command {
             if (args.isEmpty()) {
                 text = sectionOs() + "\n" + sectionJava() + "\n" + sectionOllama()
                         + "\n" + sectionFetch() + "\n" + sectionPending()
-                        + "\n" + sectionMem() + "\n" + sectionTime();
+                        + "\n" + sectionPython() + "\n" + sectionMem()
+                        + "\n" + sectionTime();
             } else if (lowerArgs.equals("os")) {
                 text = sectionOs();
             } else if (lowerArgs.equals("java")) {
@@ -57,6 +59,8 @@ public class SysCommand implements Command {
                 text = sectionFetch();
             } else if (lowerArgs.equals("pending")) {
                 text = sectionPending();
+            } else if (lowerArgs.equals("python") || lowerArgs.equals("py")) {
+                text = sectionPython();
             } else if (lowerArgs.equals("mem")) {
                 text = sectionMem();
             } else if (lowerArgs.equals("time")) {
@@ -69,6 +73,7 @@ public class SysCommand implements Command {
                         + "- `sys: ollama`\n"
                         + "- `sys: fetch`\n"
                         + "- `sys: pending`\n"
+                        + "- `sys: python`\n"
                         + "- `sys: mem`\n"
                         + "- `sys: time`\n";
             }
@@ -88,7 +93,7 @@ public class SysCommand implements Command {
     @Override
     public String getDescription() {
         return "System diagnostics (read-only): `sys: os`, `sys: java`, `sys: ollama`, "
-                + "`sys: fetch`, `sys: pending`, `sys: mem`, `sys: time`. "
+                + "`sys: fetch`, `sys: pending`, `sys: python`, `sys: mem`, `sys: time`. "
                 + "Run bare `sys:` for all sections.";
     }
 
@@ -158,6 +163,11 @@ public class SysCommand implements Command {
                         ? " *(LLM may run shell commands via [FETCH] exec:)*"
                         : " *(LLM does NOT know about exec:, and it will be rejected if attempted)*")
                 .append("\n");
+        sb.append("- python: for LLM: `").append(cfg.allowLlmPython).append("`")
+                .append(cfg.allowLlmPython
+                        ? " *(LLM may run [FETCH] python:<code>)*"
+                        : " *(LLM does NOT know about python:, and it will be rejected if attempted)*")
+                .append("\n");
         sb.append("- max iterations (config): `").append(cfg.maxFetchIterations).append("`\n");
         sb.append("- cancel token: `").append(token).append("`")
                 .append(" *(incremented by /cancel; active orchestrator aborts on change)*\n");
@@ -171,6 +181,7 @@ public class SysCommand implements Command {
         sb.append("\nDirective format: `[FETCH] read:<path>`, ")
                 .append("`[FETCH] readdir:<path>`, `[FETCH] curl:<curl-args>`")
                 .append(cfg.allowLlmExec ? ", `[FETCH] exec:<cmd>`" : "")
+                .append(cfg.allowLlmPython ? ", `[FETCH] python:<code>`" : "")
                 .append(" — each on its own line. ")
                 .append("Progress is shown in chat as `⏳ Refinement N/M` → `⏳ <cmd>` → `✅/❌`.\n");
         return sb.toString();
@@ -187,6 +198,45 @@ public class SysCommand implements Command {
                     .append("`cmd:kill`, `cmd:stop`) is sent to the process stdin\n");
         } else {
             sb.append("- status: ✅ idle (no process is waiting for stdin)\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Python-сессия — единственная долгоживущая, поэтому диагностика
+     * важна: видно PID, исполняемый файл, число ячеек, время простоя
+     * и настройки конфига. Если сессия не запущена — показываем, как
+     * её запустить.
+     */
+    private String sectionPython() {
+        AppConfig cfg = AppConfig.current();
+        boolean running = PythonSession.isRunning();
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("### Python (Jupyter-like session)\n\n");
+        sb.append("- allow_llm_python: `").append(cfg.allowLlmPython).append("`")
+                .append(cfg.allowLlmPython
+                        ? " *(LLM may use [FETCH] python: and execute_python)*"
+                        : " *(LLM has no access)*")
+                .append("\n");
+        sb.append("- python_executable (config): ")
+                .append(cfg.pythonExecutable == null || cfg.pythonExecutable.isBlank()
+                        ? "`<auto>` (python3 → python, or py -3 on Windows)"
+                        : "`" + cfg.pythonExecutable + "`")
+                .append("\n");
+        sb.append("- idle_timeout_sec: `").append(cfg.pythonSessionIdleTimeoutSec).append("`")
+                .append(cfg.pythonSessionIdleTimeoutSec <= 0
+                        ? " *(never killed by idle)*"
+                        : "")
+                .append("\n");
+        sb.append("- status: ").append(running ? "✅ running" : "⏸ not started")
+                .append("\n");
+        if (running) {
+            sb.append("- session: `").append(PythonSession.describe()).append("`\n");
+            sb.append("\n**Note:** the session keeps variables and imports between cells. ")
+                    .append("To free memory or get a fresh namespace, run `python:stop` / `python:reset`.\n");
+        } else {
+            sb.append("\n**Start it:** `python: <code>` from the chat, or `python:reset` for an empty session.\n");
         }
         return sb.toString();
     }

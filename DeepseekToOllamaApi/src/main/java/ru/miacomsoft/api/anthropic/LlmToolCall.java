@@ -20,9 +20,6 @@ public final class LlmToolCall {
         this.args = args == null ? new JSONObject() : args;
     }
 
-    // ============================================================
-    //  Парсер 1: Ollama native tool_calls
-    // ============================================================
     public static List<LlmToolCall> parseOllama(JSONArray arr) {
         List<LlmToolCall> list = new ArrayList<>();
         if (arr == null) return list;
@@ -46,9 +43,6 @@ public final class LlmToolCall {
         return list;
     }
 
-    // ============================================================
-    //  Парсер 2: Текстовые tool-call'ы (Hermes, DeepSeek и др.)
-    // ============================================================
     public static List<LlmToolCall> parseText(String text) {
         List<LlmToolCall> list = new ArrayList<>();
         if (text == null || text.isEmpty()) return list;
@@ -108,6 +102,9 @@ public final class LlmToolCall {
                     if (lname.contains("exec") || lname.contains("command")
                             || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
+                    } else if (lname.contains("python") || lname.contains("py")) {
+                        // execute_python / run_python: ["<code>"] — single string arg
+                        if (arr.length() > 0) args.put("code", arr.optString(0));
                     } else if (lname.contains("sql") || lname.contains("query")
                             || lname.contains("db")) {
                         if (arr.length() > 0) args.put("connection", arr.optString(0));
@@ -138,11 +135,13 @@ public final class LlmToolCall {
                     if (obj.has("connection")) args.put("connection", obj.optString("connection"));
                     if (obj.has("sql")) args.put("sql", obj.optString("sql"));
                     if (obj.has("db")) args.put("db", obj.optString("db"));
-                    // memory-specific top-level fields (для текстовых tool-call'ов)
+                    // memory-specific top-level fields
                     if (obj.has("mode")) args.put("mode", obj.optString("mode"));
                     if (obj.has("key")) args.put("key", obj.optString("key"));
                     if (obj.has("value")) args.put("value", obj.optString("value"));
                     if (obj.has("category")) args.put("category", obj.optString("category"));
+                    // python-specific top-level fields
+                    if (obj.has("code")) args.put("code", obj.optString("code"));
                 }
 
                 list.add(new LlmToolCall(name, args));
@@ -150,9 +149,6 @@ public final class LlmToolCall {
         } catch (Exception ignored) {}
     }
 
-    // ============================================================
-    //  Маппинг в наши внутренние директивы
-    // ============================================================
     public String toDirective() {
         String lname = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
         boolean isWin = CommandExecutor.isWindows();
@@ -194,11 +190,28 @@ public final class LlmToolCall {
         if (lname.equals("execute_command") || lname.equals("exec")
                 || lname.equals("run_command") || lname.equals("shell")
                 || lname.equals("cmd")) {
-            String cmd = args.optString("command",
-                    args.optString("cmd", "")).trim();
+            String cmd = args.optString("command", args.optString("cmd", "")).trim();
             if (cmd.isEmpty()) return null;
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
+        }
+
+        // ============================================================
+        //  Python execution (Jupyter-like session)
+        // ============================================================
+        // See hermes/LlmToolCall#toDirective for the rationale behind
+        // "python:\n<code>" (clean ⏳ preview + preserved multiline code).
+        if (lname.equals("execute_python") || lname.equals("run_python")
+                || lname.equals("python_exec") || lname.equals("execute_py")
+                || lname.equals("py_exec") || lname.equals("python_code")
+                || lname.equals("python")) {
+            String code = args.optString("code",
+                    args.optString("script",
+                            args.optString("source",
+                                    args.optString("input",
+                                            args.optString("py", "")))));
+            if (code.isBlank()) return null;
+            return "python:\n" + code;
         }
 
         if (lname.equals("fetch_url") || lname.equals("curl") || lname.equals("http_get")) {
@@ -207,7 +220,6 @@ public final class LlmToolCall {
             return "curl:" + url;
         }
 
-        // sql / query_database / run_sql / execute_sql / db_query
         if (lname.equals("sql") || lname.equals("query_database")
                 || lname.equals("run_sql") || lname.equals("execute_sql")
                 || lname.equals("db_query") || lname.equals("query_db")) {
@@ -222,8 +234,7 @@ public final class LlmToolCall {
             return "sql:" + conn + " " + sql;
         }
 
-        // recall_memory: { mode: "key"|"search", query: "..." }
-        //   → recall:key:<query> / recall:search:<query>
+        // recall_memory: { mode: "key"|"search", query: "..." } → recall:key:... / recall:search:...
         if (lname.equals("recall_memory") || lname.equals("memory_recall")
                 || lname.equals("recall")) {
             String mode = args.optString("mode", "search").toLowerCase(Locale.ROOT).trim();
@@ -235,16 +246,14 @@ public final class LlmToolCall {
             return "recall:search:" + query;
         }
 
-        // remember_memory: { key, value, category? }
-        //   → remember:<key> [<category>] = <value>
+        // remember_memory: { key, value, category? } → remember:<key> [<category>] = <value>
         if (lname.equals("remember_memory") || lname.equals("memory_remember")
                 || lname.equals("remember")) {
             String key = args.optString("key", args.optString("k", "")).trim();
             String value = args.optString("value",
                     args.optString("v",
                             args.optString("content", ""))).trim();
-            String category = args.optString("category",
-                    args.optString("cat", "")).trim();
+            String category = args.optString("category", args.optString("cat", "")).trim();
             if (key.isEmpty() || value.isEmpty()) return null;
             if (category.isEmpty() || "text".equalsIgnoreCase(category)) {
                 return "remember:" + key + " = " + value;

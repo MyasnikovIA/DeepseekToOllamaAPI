@@ -11,6 +11,7 @@ export type ThemePreference = 'light' | 'dark' | 'system'
 type Settings = {
   apiKey: string | null
   apiOrigin: string
+  ttsOrigin: string        // <-- НОВОЕ ПОЛЕ: Адрес сервиса озвучивания (TTS)
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -23,6 +24,7 @@ type Settings = {
 const KEYS = {
   apiKey: 'chat-demo:api-key',
   apiOrigin: 'chat-demo:api-origin',
+  ttsOrigin: 'chat-demo:tts-origin', // <-- НОВЫЙ КЛЮЧ
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -87,6 +89,18 @@ const initialApiOrigin = (): string =>
   normalizeApiOrigin(__API_ORIGIN__) ??
   __API_ORIGIN__
 
+// <-- НОВАЯ ФУНКЦИЯ: Инициализация TTS Origin
+const initialTtsOrigin = (): string => {
+  const saved = read(KEYS.ttsOrigin)
+  if (saved) {
+    // Если сохранен кастомный адрес, нормализуем его
+    const normalized = normalizeApiOrigin(saved)
+    if (normalized) return normalized
+  }
+  // По умолчанию используем тот же адрес, что и основной API
+  return initialApiOrigin()
+}
+
 const initialLocale = (): Locale => {
   const saved = read(KEYS.locale)
   if (saved === 'zh-CN' || saved === 'en-US') {
@@ -121,8 +135,9 @@ const initialThemePreference = (): ThemePreference => {
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
 export const useSettings = create<Settings>(() => ({
-  apiKey: read(KEYS.apiKey) || 'local-dev',   // ← изменение
+  apiKey: read(KEYS.apiKey) || 'local-dev',
   apiOrigin: initialApiOrigin(),
+  ttsOrigin: initialTtsOrigin(), // <-- ДОБАВЛЕНО
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -166,6 +181,17 @@ export const setApiOrigin = (value: string): boolean => {
   }
   write(KEYS.apiOrigin, apiOrigin)
   useSettings.setState({ apiOrigin })
+  return true
+}
+
+// <-- НОВАЯ ФУНКЦИЯ: Сохранение TTS Origin
+export const setTtsOrigin = (value: string): boolean => {
+  const ttsOrigin = normalizeApiOrigin(value)
+  if (!ttsOrigin) {
+    return false
+  }
+  write(KEYS.ttsOrigin, ttsOrigin)
+  useSettings.setState({ ttsOrigin })
   return true
 }
 

@@ -40,11 +40,14 @@ public final class AnthropicPrompt {
         protocol.append("\n").append(pathsBlock());
 
         // === БРАУЗЕРНЫЕ ВОЗМОЖНОСТИ — ВЫШЕ РАБОТЫ С ФАЙЛАМИ ===
-        // js: и html-предпросмотр должны быть видны модели РАНЬШЕ, чем
-        // громоздкий workspaceBlock(), иначе она выбирает write: вместо js:
-        // для задач вроде «подсвети ссылки на странице».
+        // js:, python: и html-предпросмотр должны быть видны модели РАНЬШЕ,
+        // чем громоздкий workspaceBlock(), иначе она выбирает write: вместо
+        // js:/python: для соответствующих задач.
         protocol.append("\n").append(htmlPreviewBlock());
         protocol.append("\n").append(jsBlock());
+        if (cfg.allowLlmPython) {
+            protocol.append("\n").append(pythonBlock());
+        }
 
         String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) protocol.append("\n").append(db);
@@ -145,6 +148,10 @@ public final class AnthropicPrompt {
                 "     • js: — when the user asks you to MODIFY, INSPECT or INTERACT with",
                 "       the CURRENTLY OPEN page: highlight, extract, click, scroll, count",
                 "       elements, change styles of live elements. NEVER use write: for these.",
+                "     • python: — when the user asks you to COMPUTE, ANALYZE, TRANSFORM data,",
+                "       run a quick script, plot a chart, parse CSV/JSON, or execute any Python",
+                "       snippet. NEVER use write: for a script the user just wants to RUN —",
+                "       use python: instead (it executes immediately and shows the result).",
                 "     • delete: — when you need to REMOVE a file.",
                 "     • grep: — when you need to FIND where some symbol lives.",
                 "     • sql:  — when you need data from a relational database (see DATABASES below).",
@@ -179,6 +186,9 @@ public final class AnthropicPrompt {
                 "  [FETCH] sql:" + conn + " SELECT id, name FROM users WHERE id = 42",
                 "  [FETCH] recall:key:prod-db",
                 "  [FETCH] js:alert('Hello from LLM')",
+                "  [FETCH] python:",
+                "  import math",
+                "  print(math.pi)",
                 "",
                 "If you do not need additional context, answer normally and do NOT emit any",
                 "[FETCH] directives.",
@@ -371,6 +381,103 @@ public final class AnthropicPrompt {
     }
 
     /**
+     * Блок правил для выполнения Python-кода в Jupyter-подобной сессии.
+     * ВАЖНО: должен идти в промпте ВЫШЕ workspaceBlock() (рядом с jsBlock),
+     * иначе LLM будет выбирать write:script.py вместо python: для задач
+     * «посчитай / разбери / построй график».
+     */
+    private static String pythonBlock() {
+        return String.join("\n",
+                "",
+                "PYTHON EXECUTION (Jupyter-like session) — CRITICAL:",
+                "  You can run Python code in a PERSISTENT session — like cells in Jupyter",
+                "  Notebook. The session KEEPS STATE between calls: variables, imported",
+                "  modules, defined functions and classes remain available for the next cell.",
+                "",
+                "HOW TO EXECUTE (two forms):",
+                "  • `[FETCH] python:<code>`  — execute and return the result to YOU (LLM).",
+                "  • `[FETCH] python+:<code>` — same, but also allows follow-up analysis",
+                "                               in the SAME assistant turn.",
+                "",
+                "  For MULTI-LINE code put the ENTIRE block on the lines AFTER the directive:",
+                "",
+                "    [FETCH] python:",
+                "    import math",
+                "    x = 10",
+                "    print(math.sqrt(x))",
+                "",
+                "  Or use a single line for one-liners:",
+                "",
+                "    [FETCH] python:print(sum(range(1, 101)))",
+                "",
+                "  ⚠️  IMPORTANT: use ONLY ONE form per call. Do NOT split",
+                "  `[FETCH] python:foo()` from a ```python block — the ```python block",
+                "  is just TEXT, it is NOT executed. Put the whole script under the directive.",
+                "",
+                "  ✅ CORRECT:",
+                "    [FETCH] python:",
+                "    def fib(n):",
+                "        a, b = 0, 1",
+                "        for _ in range(n):",
+                "            yield a",
+                "            a, b = b, a + b",
+                "    print(list(fib(10)))",
+                "",
+                "  ❌ INCORRECT (the function is NOT defined when python: runs):",
+                "    [FETCH] python:print(list(fib(10)))",
+                "    ```python",
+                "    def fib(n): ...",
+                "    ```",
+                "",
+                "WHAT IS PRESERVED BETWEEN CALLS:",
+                "  • Variables, lists, dicts, arrays, DataFrames — all stay alive.",
+                "  • `import pandas as pd` done in cell 1 — available in cell 2.",
+                "  • Open file handles, network connections, matplotlib figures — stay.",
+                "  • The last expression is stored in `_` (as in Jupyter).",
+                "",
+                "WHAT IS NOT PRESERVED:",
+                "  • `print(...)` output is NOT sent back to you — only user sees it.",
+                "    To inspect a value, use the LAST EXPRESSION of the cell: its repr()",
+                "    is returned as the result. Example:",
+                "      [FETCH] python:",
+                "      df.shape",
+                "    → you will receive `(1000, 15)` as result.",
+                "",
+                "MANAGING THE SESSION — IMPORTANT:",
+                "  • `[FETCH] python:stop`   — STOP the session and free memory. Use when",
+                "                              you are done (large DataFrames / models),",
+                "                              or the state got polluted.",
+                "  • `[FETCH] python:reset`  — RESTART with a FRESH namespace. Equivalent",
+                "                              to stop + a new cell: old variables are gone.",
+                "  • `[FETCH] python:status` — show whether the session is running, PID,",
+                "                              cell count and idle time.",
+                "",
+                "  An IDLE session is killed automatically after a while (configurable).",
+                "  You do NOT need to call `stop` after every cell — only when you really",
+                "  want to free memory or reset the state.",
+                "",
+                "WHEN TO USE python:",
+                "  • compute / aggregate / transform data;",
+                "  • parse CSV, JSON, XML, Excel files;",
+                "  • plot charts (matplotlib → `plt.savefig('chart.png')` + `[FETCH] show:chart.png`);",
+                "  • quick algorithms, statistical analysis, math;",
+                "  • run any code the user just wants to EXECUTE.",
+                "",
+                "WHEN NOT TO USE python:",
+                "  • the user asks to CREATE A FILE with Python source — use `write:`;",
+                "  • the task is manipulating the user's browser page — use `js:`;",
+                "  • a simple shell command would suffice — use `exec:`.",
+                "",
+                "ENVIRONMENT:",
+                "  • Working directory = the proxy WORKSPACE directory.",
+                "  • `sys.stdout` and `sys.stderr` are BOTH redirected to the chat,",
+                "    so `print(...)` and `sys.stderr.write(...)` look the same.",
+                "  • For long-running output use `print(..., flush=True)`.",
+                "  • If the interpreter is missing, the proxy returns a clear error.",
+                "");
+    }
+
+    /**
      * Блок правил оформления кода (SQL, PL/SQL, XML).
      */
     private static String codeStyleBlock() {
@@ -477,7 +584,7 @@ public final class AnthropicPrompt {
         sb.append("    used inside `[FETCH]`. If you need to run them, just output the command\n");
         sb.append("    on its own line (without `[FETCH]`), or ask the user to run it.\n");
         sb.append("  • `[FETCH]` is ONLY for expanders: read:, readdir:, show:, write:, delete:, grep:, curl:, sql:,\n");
-        sb.append("    exec:, recall:, remember:, js:.\n");
+        sb.append("    exec:, recall:, remember:, js:, python:, python+:.\n");
 
         sb.append("\nLOCAL FILES VS DATABASE OBJECTS — CRITICAL:\n");
         sb.append("  • `ddl:` is used ONLY for DATABASE objects (Tables, Views, Packages, Functions).\n");

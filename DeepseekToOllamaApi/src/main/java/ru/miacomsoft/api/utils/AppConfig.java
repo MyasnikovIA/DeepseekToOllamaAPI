@@ -41,6 +41,12 @@ public final class AppConfig {
     public static final boolean DEFAULT_ALLOW_LLM_MEMORY   = true;
     public static final boolean DEFAULT_ALLOW_LLM_MEMORY_WRITE = true;
 
+    // ===== Python execution (Jupyter-like session) =====
+    /** Пустая строка = автодетект (python3 → python → py -3 на Windows). */
+    public static final String  DEFAULT_PYTHON_EXECUTABLE  = "";
+    public static final boolean DEFAULT_ALLOW_LLM_PYTHON   = true;
+    public static final int     DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC = 600;
+
     public static final String  DEFAULT_WORKSPACE_DIR      = "workspace";
 
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
@@ -82,6 +88,14 @@ public final class AppConfig {
     public final boolean      allowLlmMemory;
     public final boolean      allowLlmMemoryWrite;
 
+    // === Python execution ===
+    /** true — LLM может вызывать python-сессии через [FETCH] python: и native tool. */
+    public final boolean      allowLlmPython;
+    /** Имя/путь исполняемого файла python. Пустая строка — автодетект при старте сессии. */
+    public final String       pythonExecutable;
+    /** 0 — не таймаутить сессию по простою. Иначе — убить через N секунд простоя. */
+    public final int          pythonSessionIdleTimeoutSec;
+
     // Поле не final, так как при старте может быть заменено на абсолютный путь
     public volatile String    workspaceDir;
     public final JSONArray    namedDirectories;
@@ -94,6 +108,7 @@ public final class AppConfig {
                       JSONArray apiEndpoints,
                       String embeddingModel, String memoryDbPath, int memoryTopK,
                       double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite,
+                      boolean allowLlmPython, String pythonExecutable, int pythonSessionIdleTimeoutSec,
                       String workspaceDir, JSONArray namedDirectories) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
@@ -117,6 +132,9 @@ public final class AppConfig {
         this.memoryMinScore = memoryMinScore;
         this.allowLlmMemory = allowLlmMemory;
         this.allowLlmMemoryWrite = allowLlmMemoryWrite;
+        this.allowLlmPython = allowLlmPython;
+        this.pythonExecutable = pythonExecutable;
+        this.pythonSessionIdleTimeoutSec = pythonSessionIdleTimeoutSec;
         this.workspaceDir = workspaceDir;
         this.namedDirectories = namedDirectories;
     }
@@ -149,6 +167,9 @@ public final class AppConfig {
                 DEFAULT_MEMORY_MIN_SCORE,
                 DEFAULT_ALLOW_LLM_MEMORY,
                 DEFAULT_ALLOW_LLM_MEMORY_WRITE,
+                DEFAULT_ALLOW_LLM_PYTHON,
+                DEFAULT_PYTHON_EXECUTABLE,
+                DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC,
                 DEFAULT_WORKSPACE_DIR,
                 new JSONArray());
     }
@@ -354,6 +375,27 @@ public final class AppConfig {
                 + "  \"max_fetch_iterations\": " + DEFAULT_MAX_FETCH_ITERATIONS + ",\n"
                 + "\n"
                 + "  // ============================================================\n"
+                + "  //  Python (Jupyter-подобная сессия)\n"
+                + "  // ============================================================\n"
+                + "  //\n"
+                + "  // LLM может выполнять Python-код в постоянной сессии через\n"
+                + "  // [FETCH] python:<code> или native tool execute_python.\n"
+                + "  // Пользователь использует тот же синтаксис в чате (python: <code>).\n"
+                + "  // Сессия сохраняет состояние между вызовами (imports, переменные).\n"
+                + "  // false — python: не попадает в промпт модели, директивы отклоняются.\n"
+                + "  \"allow_llm_python\": " + DEFAULT_ALLOW_LLM_PYTHON + ",\n"
+                + "\n"
+                + "  // Имя/путь к интерпретатору Python. Пустая строка — автодетект:\n"
+                + "  // на Linux — python3 → python; на Windows — py → python → python3.\n"
+                + "  // Пример: \"python3\", \"/usr/bin/python3\", \"C:\\\\Python311\\\\python.exe\"\n"
+                + "  \"python_executable\": \"" + DEFAULT_PYTHON_EXECUTABLE + "\",\n"
+                + "\n"
+                + "  // Через сколько секунд простоя неактивная Python-сессия будет\n"
+                + "  // автоматически убита. 0 — не убивать никогда (сессия живёт\n"
+                + "  // до рестарта прокси или до `python:stop`).\n"
+                + "  \"python_session_idle_timeout_sec\": " + DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC + ",\n"
+                + "\n"
+                + "  // ============================================================\n"
                 + "  //  Базы данных\n"
                 + "  // ============================================================\n"
                 + "  //\n"
@@ -533,6 +575,14 @@ public final class AppConfig {
             boolean allowLlmMemory = o.optBoolean("allow_llm_memory", DEFAULT_ALLOW_LLM_MEMORY);
             boolean allowLlmMemoryWrite = o.optBoolean("allow_llm_memory_write", DEFAULT_ALLOW_LLM_MEMORY_WRITE);
 
+            boolean allowLlmPython = o.optBoolean("allow_llm_python", DEFAULT_ALLOW_LLM_PYTHON);
+            String pythonExecutable = o.optString("python_executable", DEFAULT_PYTHON_EXECUTABLE).trim();
+            int pythonSessionIdleTimeoutSec = o.optInt("python_session_idle_timeout_sec",
+                    DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC);
+            if (pythonSessionIdleTimeoutSec < 0) {
+                pythonSessionIdleTimeoutSec = DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC;
+            }
+
             String workspaceDir = o.optString("workspace_dir", DEFAULT_WORKSPACE_DIR).trim();
             if (workspaceDir.isEmpty()) workspaceDir = DEFAULT_WORKSPACE_DIR;
 
@@ -553,6 +603,7 @@ public final class AppConfig {
                     apiEndpoints,
                     embeddingModel, memoryDbPath, memoryTopK, memoryMinScore,
                     allowLlmMemory, allowLlmMemoryWrite,
+                    allowLlmPython, pythonExecutable, pythonSessionIdleTimeoutSec,
                     workspaceDir, namedDirectories);
         } catch (IOException | RuntimeException e) {
             if (required) throw new RuntimeException("cannot load config: " + path, e);
@@ -607,6 +658,8 @@ public final class AppConfig {
     @Override
     public String toString() {
         return "AppConfig{port=" + port + ", model='" + model + "', allowLlmWrite=" + allowLlmWrite
+                + ", allowLlmPython=" + allowLlmPython
+                + ", pythonExecutable='" + (pythonExecutable.isEmpty() ? "<auto>" : pythonExecutable) + "'"
                 + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
                 + ", apiEndpoints=" + apiEndpoints.length() + "}";
     }

@@ -53,13 +53,17 @@ public final class HermesPrompt {
         // === БРАУЗЕРНЫЕ ВОЗМОЖНОСТИ — ВЫШЕ РАБОТЫ С ФАЙЛАМИ ===
         sb.append("\n").append(jsBlock());
 
+        AppConfig cfg = AppConfig.current();
+        if (cfg.allowLlmPython) {
+            sb.append("\n").append(pythonBlock());
+        }
+
         String db = dbBlock(conn, dialect);
         if (!db.isEmpty()) sb.append("\n").append(db);
 
         String mem = memoryBlock();
         if (!mem.isEmpty()) sb.append("\n").append(mem);
 
-        AppConfig cfg = AppConfig.current();
         if (cfg.allowLlmWrite) {
             sb.append("\n").append(workspaceBlock());
         }
@@ -188,6 +192,98 @@ public final class HermesPrompt {
     }
 
     /**
+     * Блок правил для выполнения Python-кода в Jupyter-подобной сессии.
+     * ВАЖНО: должен идти в промпте ВЫШЕ workspaceBlock() (рядом с jsBlock),
+     * иначе LLM выбирает write:script.py вместо python: для задач
+     * «посчитай / разбери / построй график».
+     */
+    private static String pythonBlock() {
+        return String.join("\n",
+                "PYTHON EXECUTION (Jupyter-like session) — CRITICAL:",
+                "  You can run Python in a PERSISTENT session — like cells in Jupyter",
+                "  Notebook. The session KEEPS STATE between calls: variables, imported",
+                "  modules, defined functions, open files — all remain available for the",
+                "  next cell.",
+                "",
+                "HOW TO EXECUTE (two forms):",
+                "  • `[FETCH] python:<code>`  — execute; the result is returned to YOU (LLM).",
+                "  • `[FETCH] python+:<code>` — same, but the assistant turn continues with",
+                "                               the result available for the next iteration.",
+                "",
+                "  There is ALSO a native JSON tool `execute_python` that does the same:",
+                "    {\"tool\": \"execute_python\", \"args\": {\"code\": \"print(1+1)\"}}",
+                "  Prefer `execute_python` when you want structured args; use",
+                "  `[FETCH] python:` when you need full multiline verbatim code.",
+                "",
+                "  For MULTILINE code put the ENTIRE script on the lines AFTER the directive:",
+                "",
+                "    [FETCH] python:",
+                "    import math",
+                "    x = 10",
+                "    print(math.sqrt(x))",
+                "",
+                "  ⚠️  IMPORTANT: use ONLY ONE form per call. Do NOT split",
+                "  `[FETCH] python:foo()` from a ```python block — the ```python block",
+                "  is just TEXT, it is NOT executed. Put the whole script under the directive.",
+                "",
+                "  ✅ CORRECT:",
+                "    [FETCH] python:",
+                "    def fib(n):",
+                "        a, b = 0, 1",
+                "        for _ in range(n):",
+                "            yield a",
+                "            a, b = b, a + b",
+                "    print(list(fib(10)))",
+                "",
+                "  ❌ INCORRECT (the function is NOT defined when python: runs):",
+                "    [FETCH] python:print(list(fib(10)))",
+                "    ```python",
+                "    def fib(n): ...",
+                "    ```",
+                "",
+                "WHAT IS PRESERVED BETWEEN CALLS:",
+                "  • Variables, lists, dicts, arrays, DataFrames — all stay alive.",
+                "  • `import pandas as pd` done in cell 1 — available in cell 2.",
+                "  • Open file handles, network connections, matplotlib figures — stay.",
+                "  • The last expression is stored in `_` (as in Jupyter).",
+                "",
+                "WHAT IS NOT PRESERVED:",
+                "  • `print(...)` output is NOT sent back to you — only the user sees it.",
+                "    To inspect a value, use the LAST EXPRESSION of the cell: its repr()",
+                "    is returned as the result. Example:",
+                "      [FETCH] python:",
+                "      df.shape",
+                "    → you will receive `(1000, 15)` as result.",
+                "",
+                "MANAGING THE SESSION — IMPORTANT:",
+                "  • `[FETCH] python:stop`   — STOP the session and free memory.",
+                "  • `[FETCH] python:reset`  — RESTART with a FRESH namespace.",
+                "  • `[FETCH] python:status` — show whether the session is running.",
+                "",
+                "  An IDLE session is killed automatically after a while (configurable).",
+                "  You do NOT need to call `stop` after every cell — only when you really",
+                "  want to free memory or reset the state.",
+                "",
+                "WHEN TO USE python:",
+                "  • compute / aggregate / transform data;",
+                "  • parse CSV, JSON, XML, Excel files;",
+                "  • plot charts (matplotlib → `plt.savefig('chart.png')` + `[FETCH] show:chart.png`);",
+                "  • quick algorithms, statistical analysis, math;",
+                "  • run any code the user just wants to EXECUTE.",
+                "",
+                "WHEN NOT TO USE python:",
+                "  • the user asks to CREATE A FILE with Python source — use `[FETCH] write:`;",
+                "  • the task is manipulating the user's browser page — use `[FETCH] js:`;",
+                "  • a simple shell command would suffice — use `execute_command`.",
+                "",
+                "ENVIRONMENT:",
+                "  • Working directory = the proxy WORKSPACE directory.",
+                "  • `sys.stdout` and `sys.stderr` are BOTH redirected to the chat.",
+                "  • For long-running output use `print(..., flush=True)`.",
+                "");
+    }
+
+    /**
      * Блок правил оформления кода (SQL, PL/SQL, XML).
      */
     private static String codeStyleBlock() {
@@ -296,7 +392,7 @@ public final class HermesPrompt {
         sb.append("  • `ddl:`, `db:`, `frm:`, `model:` are STANDALONE COMMANDS. They are NOT\n");
         sb.append("    native tools and CANNOT be called via JSON tool-calls.\n");
         sb.append("  • Native tools are ONLY: `query_database`, `recall_memory`, `remember_memory`,\n");
-        sb.append("    `execute_command`, `read_file`, `list_directory`.\n");
+        sb.append("    `execute_command`, `read_file`, `list_directory`, `execute_python`.\n");
 
         sb.append("\nLOCAL FILES VS DATABASE OBJECTS — CRITICAL:\n");
         sb.append("  • `ddl:` (or `query_database` on system views) is used ONLY for DATABASE objects.\n");

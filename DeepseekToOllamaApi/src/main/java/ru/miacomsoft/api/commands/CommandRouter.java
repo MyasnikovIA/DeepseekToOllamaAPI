@@ -46,7 +46,8 @@ public final class CommandRouter {
             new DeleteCommand(),
             new RecallCommand(),
             new RememberCommand(),
-            new JsCommand() // <--- НОВАЯ КОМАНДА
+            new JsCommand(),
+            new PythonCommand()   // <--- НОВАЯ КОМАНДА
     );
 
     private CommandRouter() {}

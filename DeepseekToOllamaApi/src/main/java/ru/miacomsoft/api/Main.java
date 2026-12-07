@@ -11,6 +11,7 @@ import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesRouter;
 import ru.miacomsoft.api.memory.MemoryService;
+import ru.miacomsoft.api.python.PythonSession;
 import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
@@ -76,9 +77,18 @@ public class Main {
                 : ApiEndpointRegistry.size() + " -> " + ApiEndpointRegistry.summaryWithSources()));
         Log.info(LogSubsystem.SERVER, "memory: " + (MemoryService.enabled()
                 ? "enabled (entries=" + MemoryService.count() + ")" : "disabled"));
+        Log.info(LogSubsystem.SERVER, "python: " + (cfg.allowLlmPython ? "enabled" : "disabled")
+                + " (exe=" + (cfg.pythonExecutable == null || cfg.pythonExecutable.isBlank()
+                ? "<auto>" : cfg.pythonExecutable)
+                + ", idle_timeout_sec=" + cfg.pythonSessionIdleTimeoutSec + ")");
         System.out.println();
 
-        // 9. Активный endpoint + выбор модели
+        // 9. Shutdown hook — убить Python subprocess при выходе JVM
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { PythonSession.stop(); } catch (Exception ignored) {}
+        }, "python-session-shutdown"));
+
+        // 10. Активный endpoint + выбор модели
         RuntimeState.setActiveEndpointName(ApiEndpointRegistry.firstEndpointName());
 
         List<String> installed = listInstalledModels();
@@ -89,7 +99,7 @@ public class Main {
         Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
         System.out.println();
 
-        // 10. HTTP-сервер
+        // 11. HTTP-сервер
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
 
@@ -119,7 +129,7 @@ public class Main {
     private static List<String> listInstalledModels() {
         List<String> names = new ArrayList<>();
         try {
-            JSONObject tags = OllamaClient.tags();   // активный endpoint
+            JSONObject tags = OllamaClient.tags();
             JSONArray models = tags.optJSONArray("models");
             if (models != null) {
                 for (int i = 0; i < models.length(); i++) {

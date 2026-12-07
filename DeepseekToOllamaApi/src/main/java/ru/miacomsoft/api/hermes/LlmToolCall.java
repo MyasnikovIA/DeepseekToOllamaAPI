@@ -98,10 +98,12 @@ public final class LlmToolCall {
                         sb.append(arr.optString(i));
                     }
                     String arrStr = sb.toString();
-                    String lname = name.toLowerCase();
-                    if (lname.contains("exec") || lname.contains("command") || lname.contains("shell") || lname.contains("cmd")) {
+                    String lname = name.toLowerCase(Locale.ROOT);
+                    if (lname.contains("exec") || lname.contains("command")
+                            || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
-                    } else if (lname.contains("sql") || lname.contains("query") || lname.contains("db")) {
+                    } else if (lname.contains("sql") || lname.contains("query")
+                            || lname.contains("db")) {
                         if (arr.length() > 0) args.put("connection", arr.optString(0));
                         if (arr.length() > 1) args.put("sql", arr.optString(1));
                     } else if (lname.contains("memory")) {
@@ -128,7 +130,7 @@ public final class LlmToolCall {
     }
 
     public String toDirective() {
-        String lname = name == null ? "" : name.toLowerCase().trim();
+        String lname = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
         boolean isWin = CommandExecutor.isWindows();
 
         String path = args.optString("path", args.optString("target", args.optString("directory", "."))).trim();
@@ -163,6 +165,30 @@ public final class LlmToolCall {
             if (cmd.isEmpty()) return null;
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
+        }
+
+        // ============================================================
+        //  Python execution (Jupyter-like session)
+        // ============================================================
+        // Mapping: execute_python / run_python / python_exec / py_exec /
+        // python_code / python → python:<code>.
+        //
+        // We use "python:\n" (not "python:"), so:
+        //   • the ⏳ preview in the chat shows just "python:" — clean
+        //   • PythonCommand receives input starting with "python:\n<code>",
+        //     strips the prefix, then .trim() → the actual code, intact
+        //   • multi-line scripts from tool-call `code` argument are preserved
+        if (lname.equals("execute_python") || lname.equals("run_python")
+                || lname.equals("python_exec") || lname.equals("execute_py")
+                || lname.equals("py_exec") || lname.equals("python_code")
+                || lname.equals("python")) {
+            String code = args.optString("code",
+                    args.optString("script",
+                            args.optString("source",
+                                    args.optString("input",
+                                            args.optString("py", "")))));
+            if (code.isBlank()) return null;
+            return "python:\n" + code;
         }
 
         if (lname.equals("fetch_url") || lname.equals("curl") || lname.equals("http_get")) {
