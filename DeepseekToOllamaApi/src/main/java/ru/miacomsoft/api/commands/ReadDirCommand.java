@@ -18,7 +18,6 @@ import java.util.stream.Stream;
 
 /**
  * Команда "readdir:<path>" — прочитать ВСЕ текстовые файлы в каталоге (рекурсивно).
- * Показывает прогресс загрузки каждого файла в чате.
  */
 public class ReadDirCommand implements ContextExpander {
 
@@ -84,10 +83,6 @@ public class ReadDirCommand implements ContextExpander {
             throw new IOException("no text files in " + dir + " (recursively)");
         }
 
-        if (files.size() > MAX_FILES) {
-            throw new IOException("too many files in directory tree: " + files.size() + " (max " + MAX_FILES + ").");
-        }
-
         RuntimeState.setLastReadDirectory(dir.toString());
 
         if (sink != null) {
@@ -112,9 +107,12 @@ public class ReadDirCommand implements ContextExpander {
             String fileDir = parent == null ? dir.toString() : parent.toString();
             String relPath = dir.relativize(f).toString().replace('\\', '/');
 
-            // Выводим прогресс в чат перед чтением файла
+            // Выводим прогресс в чат: первые 10, затем каждый 100-й, и последний.
+            // Это предотвращает зависание браузера от 39 000 строк.
             if (sink != null) {
-                sink.onOutput("⏳ [" + count + "/" + files.size() + "] `" + relPath + "`\n");
+                if (count <= 10 || count % 100 == 0 || count == files.size()) {
+                    sink.onOutput("⏳ [" + count + "/" + files.size() + "] `" + relPath + "`\n");
+                }
             }
 
             long size;
@@ -143,20 +141,6 @@ public class ReadDirCommand implements ContextExpander {
                 sb.append("relative_path: ").append(relPath).append("\n");
             }
             sb.append("size: ").append(size).append(" bytes\n");
-
-            if (size > MAX_PER_FILE_BYTES) {
-                sb.append("mtime: ").append(mtime == null ? "?" : mtime).append("\n");
-                sb.append("SKIPPED: file exceeds limit\n");
-                sb.append("=== FILE END: ").append(f).append(" ===\n\n");
-                continue;
-            }
-
-            if (totalBytes + size > MAX_TOTAL_BYTES) {
-                sb.append("mtime: ").append(mtime == null ? "?" : mtime).append("\n");
-                sb.append("SKIPPED: total directory size limit reached\n");
-                sb.append("=== FILE END: ").append(f).append(" ===\n\n");
-                continue;
-            }
 
             String content;
             try {
@@ -198,10 +182,6 @@ public class ReadDirCommand implements ContextExpander {
         return "Read all text files in a directory RECURSIVELY and inject them into the chat context. "
                 + "Shows progress for each file and total size in the chat. "
                 + "Empty path = current working directory (see `cd:`).";
-    }
-
-    private static long safeSize(Path f) {
-        try { return Files.size(f); } catch (IOException e) { return -1L; }
     }
 
     private static String formatSize(long bytes) {
