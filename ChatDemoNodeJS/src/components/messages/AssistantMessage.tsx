@@ -7,11 +7,11 @@ import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import {
   stopReadAloud,
-  toggleReadAloud,
+  startAutoRead, // <-- НОВЫЙ ИМПОРТ для фонового запуска
   describeReadAloudError,
-  extractPlainText // <-- НОВЫЙ ИМПОРТ
+  extractPlainText
 } from '../../services/speech/readAloud.js'
-import { useSettings } from '../../services/settings.js' // <-- НОВЫЙ ИМПОРТ
+import { useSettings } from '../../services/settings.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
@@ -23,7 +23,7 @@ import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { useReplyView } from './useReplyView.js'
-import { showToast } from '../base/toastState.js' // <-- НОВЫЙ ИМПОРТ
+import { showToast } from '../base/toastState.js'
 import {
   BranchSwitcher,
   type MessageVersions,
@@ -67,7 +67,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const prevStreaming = useRef(streaming)
   const hasAutoRead = useRef(false)
 
-  // <-- НОВАЯ ЛОГИКА АВТООЗВУЧКИ -->
+  // <-- ОБНОВЛЕННАЯ ЛОГИКА АВТООЗВУЧКИ -->
   useEffect(() => {
     // Если стриминг только что закончился, включена автоозвучка, есть текст и это не отказ
     if (prevStreaming.current && !streaming && autoRead && responseText && !refused) {
@@ -75,7 +75,9 @@ export const AssistantMessage = memo(function AssistantMessage({
         hasAutoRead.current = true
         const textToRead = extractPlainText(responseText)
         if (textToRead) {
-          toggleReadAloud(message.id, textToRead, (error) => {
+          // Используем startAutoRead вместо toggleReadAloud,
+          // чтобы избежать конфликта с ручным управлением
+          startAutoRead(message.id, textToRead, (error) => {
             showToast(describeReadAloudError(error))
           })
         }
