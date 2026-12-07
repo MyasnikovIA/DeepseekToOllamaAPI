@@ -1,6 +1,8 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
+import ru.miacomsoft.api.core.ApiEndpointInfo;
+import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.FileRegistry;
 import ru.miacomsoft.api.db.DbConnectionInfo;
 import ru.miacomsoft.api.db.DbRegistry;
@@ -17,24 +19,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Команда "memory:" — управление долговременной памятью (RAG на SQLite+embedding).
- *
- *   memory:                        — синоним "memory: list"
- *   memory: list [<category>]      — список записей (key, category, updated, размер)
- *   memory: show <key>             — полная запись (value + metadata + timestamps)
- *   memory: remember <key> = <value>
- *   memory: remember <key> [<category>] = <value>
- *   memory: forget <key>           — удалить запись
- *   memory: search <query>         — embedding-поиск, top-K по конфигу
- *   memory: to-file <key>          — выгрузить запись в FileRegistry
- *   memory: clear                  — удалить все записи
- *   memory: stats                  — сводка
- *
- * Особый случай: category="db_connection" → при remember запись
- * автоматически регистрируется в DbRegistry под именем <key>.
- * Формат value: jdbc:<url> [user=...] [password=...] [type=...] [driver=...].
- */
 public class MemoryCommand implements Command {
 
     @Override
@@ -119,10 +103,12 @@ public class MemoryCommand implements Command {
     @Override
     public String getDescription() {
         return "Manage long-term memory (SQLite + embeddings). "
-                + "`memory: remember <key> = <value>` — запомнить; "
-                + "category=`db_connection` дополнительно регистрирует подключение в DbRegistry "
-                + "(формат value: `jdbc:<url> user=… password=… [type=…]`). "
-                + "`memory: list`, `memory: show <key>`, `memory: forget <key>`, "
+                + "`memory: remember <key> = <value>` — запомнить. "
+                + "Категории, при которых значение авто-регистрируется в реестрах:\n"
+                + "  • `db_connection`   — `jdbc:<url> user=… password=… [type=…]`;\n"
+                + "  • `api_endpoint`    — `url=<url> [api_key=<key>]` (для `model:use`);\n"
+                + "  • `named_directory` — абсолютный путь к каталогу.\n"
+                + "Прочее: `memory: list [<cat>]`, `memory: show <key>`, `memory: forget <key>`, "
                 + "`memory: search <query>`, `memory: to-file <key>`, `memory: clear`, `memory: stats`.";
     }
 
@@ -182,6 +168,13 @@ public class MemoryCommand implements Command {
                     .append(c == null
                             ? "❌ (no active DB connection — remove & re-remember to fix)"
                             : "✅ " + c.effectiveType())
+                    .append("\n");
+        } else if ("api_endpoint".equalsIgnoreCase(e.category)) {
+            ApiEndpointInfo ep = ApiEndpointRegistry.get(e.key);
+            sb.append("- api_registered: ")
+                    .append(ep == null
+                            ? "❌ (no active endpoint — remove & re-remember to fix)"
+                            : "✅ url=" + ep.url + " api_key=" + ep.maskedApiKey())
                     .append("\n");
         }
         sb.append("\n```\n").append(e.value).append("\n```\n");
@@ -245,12 +238,22 @@ public class MemoryCommand implements Command {
             if (c != null && r.dbRegistered) {
                 sb.append("🔗 Auto-registered DB connection `").append(key)
                         .append("` (").append(c.effectiveType()).append(").\n");
-                sb.append("   LLM can now call ")
-                        .append("`query_database {connection:\"").append(key).append("\", …}` ")
-                        .append("or `[FETCH] sql:").append(key).append(" …`.\n");
             } else {
                 sb.append("⚠️ Auto-registration failed — value must start with ")
                         .append("`jdbc:` (e.g. `jdbc:postgresql://host:5432/db user=x password=y`).\n");
+            }
+        } else if ("api_endpoint".equalsIgnoreCase(category)) {
+            ApiEndpointInfo ep = ApiEndpointRegistry.get(key);
+            if (ep != null && r.dbRegistered) {
+                sb.append("🌐 Auto-registered API endpoint `").append(key).append("`\n")
+                        .append("  url: `").append(ep.url).append("`\n")
+                        .append("  api_key: `").append(ep.maskedApiKey()).append("`\n")
+                        .append("Now available via `model:list`, `model:endpoints`, ")
+                        .append("`model:use ").append(key).append(" <model>`.\n");
+            } else {
+                sb.append("⚠️ Auto-registration failed — value must contain ")
+                        .append("`url=<url>` or start with `http(s)://` ")
+                        .append("(optionally: `api_key=<key>`).\n");
             }
         }
         return sb.toString();
@@ -293,9 +296,7 @@ public class MemoryCommand implements Command {
         return "✅ Exported memory `" + e.key + "` to FileRegistry.\n"
                 + "- file_id: `" + fileId + "`\n"
                 + "- name: `" + fileName + "`\n"
-                + "- size: " + bytes.length + " B\n"
-                + "\nThe file is marked with source=long-term-memory and timestamps.\n"
-                + "You can now reference it in chat, e.g. by sending a message with this file attached.\n";
+                + "- size: " + bytes.length + " B\n";
     }
 
     private String buildStatsText() {

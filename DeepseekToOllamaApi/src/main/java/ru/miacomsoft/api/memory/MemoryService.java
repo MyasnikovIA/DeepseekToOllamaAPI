@@ -1,6 +1,8 @@
 package ru.miacomsoft.api.memory;
 
 import org.json.JSONArray;
+import ru.miacomsoft.api.core.ApiEndpointInfo;
+import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.DirectoryInfo;
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
@@ -120,14 +122,17 @@ public final class MemoryService {
 
             boolean dbRegistered = false;
             boolean dirRegistered = false;
+            boolean apiRegistered = false;
 
             if ("db_connection".equalsIgnoreCase(e.category)) {
                 dbRegistered = autoRegisterDbConnection(key, value, "memory");
             } else if ("named_directory".equalsIgnoreCase(e.category)) {
                 dirRegistered = autoRegisterNamedDirectory(key, value, "memory");
+            } else if ("api_endpoint".equalsIgnoreCase(e.category)) {
+                apiRegistered = autoRegisterApiEndpoint(key, value, "memory");
             }
 
-            return Result.ok(saved, dbRegistered || dirRegistered);
+            return Result.ok(saved, dbRegistered || dirRegistered || apiRegistered);
         } catch (SQLException ex) {
             return Result.fail("store failed: " + ex.getMessage());
         }
@@ -179,6 +184,12 @@ public final class MemoryService {
                     DirectoryRegistry.remove(e.key);
                     Log.info(LogSubsystem.RUNTIME, "auto-unregistered named directory: name='" + e.key + "'");
                 }
+            } else if ("api_endpoint".equalsIgnoreCase(e.category)) {
+                ApiEndpointInfo reg = ApiEndpointRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source)) {
+                    ApiEndpointRegistry.remove(e.key);
+                    Log.info(LogSubsystem.RUNTIME, "auto-unregistered api endpoint: name='" + e.key + "'");
+                }
             }
         }
         return ok;
@@ -198,6 +209,11 @@ public final class MemoryService {
             } else if ("named_directory".equalsIgnoreCase(e.category)) {
                 DirectoryInfo reg = DirectoryRegistry.get(e.key);
                 if (reg != null && "memory".equals(reg.source) && DirectoryRegistry.remove(e.key) != null) {
+                    autoUnregistered++;
+                }
+            } else if ("api_endpoint".equalsIgnoreCase(e.category)) {
+                ApiEndpointInfo reg = ApiEndpointRegistry.get(e.key);
+                if (reg != null && "memory".equals(reg.source) && ApiEndpointRegistry.remove(e.key) != null) {
                     autoUnregistered++;
                 }
             }
@@ -258,6 +274,23 @@ public final class MemoryService {
         Log.info(LogSubsystem.RUNTIME, "rehydrateNamedDirectories: registered=" + ok
                 + (failed > 0 ? ", failed=" + failed : "")
                 + ", total in registry: " + DirectoryRegistry.size());
+        return ok;
+    }
+
+    /** Восстанавливает API-endpoint'ы из памяти (category="api_endpoint"). */
+    public static synchronized int rehydrateApiEndpoints() {
+        if (!enabled()) return 0;
+        List<MemoryEntry> entries = store.listByCategory("api_endpoint");
+        if (entries.isEmpty()) return 0;
+
+        int ok = 0, failed = 0;
+        for (MemoryEntry e : entries) {
+            boolean registered = autoRegisterApiEndpoint(e.key, e.value, "memory");
+            if (registered) ok++; else failed++;
+        }
+        Log.info(LogSubsystem.RUNTIME, "rehydrateApiEndpoints: registered=" + ok
+                + (failed > 0 ? ", failed=" + failed : "")
+                + ", total in registry: " + ApiEndpointRegistry.size());
         return ok;
     }
 
@@ -359,6 +392,52 @@ public final class MemoryService {
         DirectoryRegistry.put(info);
         Log.info(LogSubsystem.RUNTIME, "auto-registered named directory from memory: name='"
                 + key + "' path=" + value);
+        return true;
+    }
+
+    /**
+     * Парсит value категории "api_endpoint":
+     *   - "url=<url> [api_key=<key>]"   — канонический формат;
+     *   - "<url> [api_key=<key>]"       — сокращённый (первый токен считается url).
+     *
+     * Примеры:
+     *   "url=http://127.0.0.1:11434"
+     *   "url=https://api.openai.com api_key=sk-..."
+     *   "http://192.168.1.10:11434"
+     */
+    private static boolean autoRegisterApiEndpoint(String key, String value, String source) {
+        if (key == null || key.isBlank() || value == null || value.isBlank()) return false;
+
+        List<String> tokens = tokenize(value);
+        if (tokens.isEmpty()) return false;
+
+        String url = null;
+        String apiKey = "";
+
+        for (String t : tokens) {
+            int eq = t.indexOf('=');
+            if (eq > 0) {
+                String k = t.substring(0, eq).toLowerCase(Locale.ROOT);
+                String v = t.substring(eq + 1);
+                switch (k) {
+                    case "url" -> url = v;
+                    case "api_key", "apikey", "key", "token" -> apiKey = v;
+                    default -> { }
+                }
+            } else if (url == null && (t.startsWith("http://") || t.startsWith("https://"))) {
+                url = t;
+            }
+        }
+
+        if (url == null || url.isBlank()) return false;
+
+        ApiEndpointInfo info = new ApiEndpointInfo(
+                key, url, apiKey, source == null ? "memory" : source);
+        if (!info.isValid()) return false;
+
+        ApiEndpointRegistry.put(info);
+        Log.info(LogSubsystem.RUNTIME, "auto-registered api endpoint from memory: name='"
+                + key + "' url=" + info.url + " api_key=" + info.maskedApiKey());
         return true;
     }
 

@@ -40,8 +40,9 @@
 
   // Путь к файлу SQLite с записями памяти. Относительный — от
   // каталога запуска прокси. Здесь хранятся notes, command-шаблоны,
-  // подключения к БД (category="db_connection") и именованные
-  // каталоги (category="named_directory").
+  // подключения к БД (category="db_connection"), именованные
+  // каталоги (category="named_directory") и API-endpoint'ы
+  // (category="api_endpoint").
   "memory_db_path": "memory.sqlite",
 
   // Сколько top-K записей возвращать при семантическом поиске
@@ -128,6 +129,39 @@
   "db_connections": [],
 
   // ============================================================
+  //  API-Endpoint'ы (переключение LLM-провайдеров)
+  // ============================================================
+  //
+  // Именованные точки подключения к API LLM-провайдеров
+  // (Ollama, OpenAI-совместимые сервисы, Anthropic и т.п.).
+  //
+  // Поля каждой записи:
+  //   name    — уникальное имя (для `model:use <name> <model>`
+  //             и id вида "<name>/<model>" в model:list);
+  //   url     — базовый URL без завершающего слэша
+  //             (например http://127.0.0.1:11434 или https://api.example.com);
+  //   api_key — API-ключ (пустая строка = локальный endpoint без ключа).
+  //
+  // Дополнительно такие точки можно создавать/удалять в runtime:
+  //   model:add <name> <url> [api_key=<key>]      — добавить
+  //   model:remove <name>                        — удалить
+  //   model:endpoints                            — список
+  //   model:use <name> <model>                   — переключить активную модель
+  //   model:list                                 — все модели со всех endpoint'ов
+  //
+  // ВАЖНО: точка подключения, добавленная через `model:add`, сохраняется
+  // в долговременной памяти (category="api_endpoint") и переживает рестарт.
+  // Точки из этого массива (source="config") перекрываются
+  // одноимёнными из долговременной памяти.
+  //
+  // Пример:
+  //   "api_endpoints": [
+  //     { "name": "local",  "url": "http://127.0.0.1:11434", "api_key": "" },
+  //     { "name": "openai", "url": "https://api.openai.com",    "api_key": "sk-..." }
+  //   ]
+  "api_endpoints": [],
+
+  // ============================================================
   //  Файловое хранилище и Рабочая директория (Workspace)
   // ============================================================
   //
@@ -140,7 +174,7 @@
   // указывают относительный путь (например, `write:src/App.java`),
   // файл будет создан здесь. Если директория не существует, она будет создана.
   // Изменить на лету: `workspace: <path>`
-  "workspace_dir": "C:\AppServ\www\chat-demo-v0.1.4\DeepseekToOllamaAPI\DeepseekToOllamaApi\workspace",
+  "workspace_dir": "C:\\AppServ\\www\\chat-demo-v0.1.4\\DeepseekToOllamaAPI\\DeepseekToOllamaApi\\workspace",
 
   // Именованные каталоги для конкретных назначений.
   // Позволяют LLM и пользователю безопасно писать в конкретные места,
@@ -159,13 +193,12 @@
   // Остальные — как бинарь (передаётся только пометка об имени).
   // Добавьте "*" в список, чтобы разрешить все расширения.
   "inline_extensions": [
-    "*",
     "bash", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx"
     , "dfrm", "frm", "go", "h", "hh", "hpp", "htm", "html"
-    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less", "smali"
+    , "ini", "java", "js", "json", "jsx", "kt", "kts", "less"
     , "log", "markdown", "md", "mjs", "mod", "php", "properties", "py"
-    , "py3", "rb", "rs", "scala", "scss", "sh", "sql", "swift"
-    , "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml", "yml", "smali"
-    , "zsh"
+    , "py3", "rb", "rs", "scala", "scss", "sh", "smali", "sql"
+    , "swift", "toml", "ts", "tsv", "tsx", "txt", "xml", "yaml"
+    , "yml", "zsh"
   ]
 }

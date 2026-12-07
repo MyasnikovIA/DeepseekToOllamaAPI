@@ -35,37 +35,94 @@ public final class OllamaClient {
 
     private OllamaClient() {}
 
-    private static String base() {
-        return AppConfig.current().ollamaUrl;
+    // ============================================================
+    //  Определение целевого endpoint'а
+    // ============================================================
+
+    /**
+     * Возвращает endpoint для запроса: явно переданный, либо активный из RuntimeState.
+     * Никогда не возвращает null: если в реестре нет записи с активным именем —
+     * синтезирует endpoint из cfg.ollamaUrl (псевдо-endpoint "local").
+     */
+    public static ApiEndpointInfo resolveEndpoint(ApiEndpointInfo explicit) {
+        if (explicit != null) return explicit;
+
+        String name = RuntimeState.getActiveEndpointName();
+        ApiEndpointInfo ep = ApiEndpointRegistry.get(name);
+        if (ep != null) return ep;
+
+        // Fallback: активный endpoint отсутствует в реестре — используем cfg.ollamaUrl.
+        return new ApiEndpointInfo(
+                name == null || name.isBlank() ? RuntimeState.DEFAULT_ENDPOINT_NAME : name,
+                AppConfig.current().ollamaUrl,
+                "",
+                "runtime");
     }
+
+    /** Обратно-совместимый вариант: активный endpoint. */
+    public static ApiEndpointInfo resolveActiveEndpoint() {
+        return resolveEndpoint(null);
+    }
+
+    private static String base(ApiEndpointInfo ep) {
+        return resolveEndpoint(ep).url;
+    }
+
+    // ============================================================
+    //  Модель
+    // ============================================================
 
     public static class ModelInfo {
         public String name;
         public long sizeBytes;
         public String family;
         public boolean isEmbedding;
+
+        /** Имя endpoint'а, на котором найдена модель (для отображения в model:list). */
+        public String endpointName;
+        /** Базовый URL endpoint'а (для отладки/логов). */
+        public String endpointUrl;
     }
 
-    public static JSONObject tags() throws IOException, InterruptedException {
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(base() + "/api/tags"))
-                .timeout(TAGS_TIMEOUT)
-                .GET()
-                .build();
+    // ============================================================
+    //  /api/tags
+    // ============================================================
 
-        HttpResponse<String> resp = CLIENT.send(req,
+    public static JSONObject tags() throws IOException, InterruptedException {
+        return tags(null);
+    }
+
+    public static JSONObject tags(ApiEndpointInfo ep) throws IOException, InterruptedException {
+        ApiEndpointInfo resolved = resolveEndpoint(ep);
+        HttpRequest.Builder b = HttpRequest.newBuilder()
+                .uri(URI.create(resolved.url + "/api/tags"))
+                .timeout(TAGS_TIMEOUT)
+                .GET();
+        applyAuth(b, resolved);
+
+        HttpResponse<String> resp = CLIENT.send(b.build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
         if (resp.statusCode() / 100 != 2) {
-            throw new IOException("/api/tags returned HTTP " + resp.statusCode() + ": " + resp.body());
+            throw new IOException("/api/tags returned HTTP " + resp.statusCode()
+                    + " from " + resolved.name + " (" + resolved.url + "): " + resp.body());
         }
         return new JSONObject(resp.body());
     }
 
+    // ============================================================
+    //  Список моделей с активного endpoint'а
+    // ============================================================
+
     public static List<ModelInfo> getModelsInfo() {
+        return getModelsInfo(null);
+    }
+
+    public static List<ModelInfo> getModelsInfo(ApiEndpointInfo ep) {
+        ApiEndpointInfo resolved = resolveEndpoint(ep);
         List<ModelInfo> list = new ArrayList<>();
         try {
-            JSONObject tags = tags();
+            JSONObject tags = tags(resolved);
             JSONArray models = tags.optJSONArray("models");
             if (models != null) {
                 for (int i = 0; i < models.length(); i++) {
@@ -74,6 +131,8 @@ public final class OllamaClient {
                         ModelInfo info = new ModelInfo();
                         info.name = m.optString("name", "");
                         info.sizeBytes = m.optLong("size", 0);
+                        info.endpointName = resolved.name;
+                        info.endpointUrl = resolved.url;
 
                         JSONObject details = m.optJSONObject("details");
                         if (details != null) {
@@ -91,38 +150,55 @@ public final class OllamaClient {
                 }
             }
         } catch (Exception e) {
-            Log.warn(LogSubsystem.OLLAMA, "failed to fetch models: " + e.getMessage());
+            Log.warn(LogSubsystem.OLLAMA, "failed to fetch models from "
+                    + resolved.name + " (" + resolved.url + "): " + e.getMessage());
         }
         return list;
     }
 
+    // ============================================================
+    //  /api/embed(s)
+    // ============================================================
+
     public static JSONArray embed(String model, String text) throws IOException, InterruptedException {
+        // embeddings всегда идут на активный endpoint (это локальная модель-эмбеддер)
+        return embed(null, model, text);
+    }
+
+    public static JSONArray embed(ApiEndpointInfo ep, String model, String text)
+            throws IOException, InterruptedException {
+        ApiEndpointInfo resolved = resolveEndpoint(ep);
+
         JSONObject body = new JSONObject();
         body.put("model", model);
         body.put("input", text);
 
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(base() + "/api/embed"))
+        HttpRequest.Builder b = HttpRequest.newBuilder()
+                .uri(URI.create(resolved.url + "/api/embed"))
                 .timeout(TAGS_TIMEOUT)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+        applyAuth(b, resolved);
 
-        HttpResponse<String> resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> resp = CLIENT.send(b.build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
         if (resp.statusCode() / 100 != 2) {
             body.remove("input");
             body.put("prompt", text);
-            req = HttpRequest.newBuilder()
-                    .uri(URI.create(base() + "/api/embeddings"))
+
+            HttpRequest.Builder b2 = HttpRequest.newBuilder()
+                    .uri(URI.create(resolved.url + "/api/embeddings"))
                     .timeout(TAGS_TIMEOUT)
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                    .build();
-            resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+            applyAuth(b2, resolved);
+
+            resp = CLIENT.send(b2.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
             if (resp.statusCode() / 100 != 2) {
-                throw new IOException("/api/embed(s) returned HTTP " + resp.statusCode() + ": " + resp.body());
+                throw new IOException("/api/embed(s) returned HTTP " + resp.statusCode()
+                        + " from " + resolved.name + ": " + resp.body());
             }
         }
 
@@ -140,6 +216,10 @@ public final class OllamaClient {
         throw new IOException("Failed to parse embeddings response: " + resp.body());
     }
 
+    // ============================================================
+    //  /api/chat (streaming)
+    // ============================================================
+
     interface StreamHandler {
         void onLine(String line);
         void onEnd();
@@ -147,27 +227,37 @@ public final class OllamaClient {
     }
 
     static void chatStream(JSONObject requestBody, StreamHandler handler, BooleanSupplier isCancelled) {
+        chatStream(null, requestBody, handler, isCancelled);
+    }
+
+    static void chatStream(ApiEndpointInfo ep, JSONObject requestBody,
+                           StreamHandler handler, BooleanSupplier isCancelled) {
+        ApiEndpointInfo resolved = resolveEndpoint(ep);
         try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(base() + "/api/chat"))
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(resolved.url + "/api/chat"))
                     .timeout(CHAT_TIMEOUT)
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/x-ndjson")
-                    .POST(HttpRequest.BodyPublishers.ofString(requestBody.toString(), StandardCharsets.UTF_8))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            requestBody.toString(), StandardCharsets.UTF_8));
+            applyAuth(b, resolved);
 
-            HttpResponse<InputStream> resp = CLIENT.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> resp = CLIENT.send(b.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
 
             if (resp.statusCode() / 100 != 2) {
                 String text;
                 try (InputStream is = resp.body()) {
                     text = Http.readBody(is, 64 * 1024);
                 }
-                handler.onError(new IOException("/api/chat returned HTTP " + resp.statusCode() + ": " + text));
+                handler.onError(new IOException("/api/chat returned HTTP " + resp.statusCode()
+                        + " from " + resolved.name + ": " + text));
                 return;
             }
 
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (isCancelled != null && isCancelled.getAsBoolean()) {
@@ -181,6 +271,17 @@ public final class OllamaClient {
             handler.onEnd();
         } catch (Throwable t) {
             handler.onError(t);
+        }
+    }
+
+    // ============================================================
+    //  Helpers
+    // ============================================================
+
+    /** Добавляет Authorization: Bearer, если endpoint требует ключ. */
+    private static void applyAuth(HttpRequest.Builder b, ApiEndpointInfo ep) {
+        if (ep != null && ep.apiKey != null && !ep.apiKey.isEmpty()) {
+            b.header("Authorization", "Bearer " + ep.apiKey);
         }
     }
 }

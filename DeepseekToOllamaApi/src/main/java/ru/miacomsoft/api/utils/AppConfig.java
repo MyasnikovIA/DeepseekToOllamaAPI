@@ -72,6 +72,9 @@ public final class AppConfig {
     public final boolean      allowLlmDbWrite;
     public final JSONArray    dbConnections;
 
+    /** Именованные API-endpoint'ы из config.json (name, url, api_key). */
+    public final JSONArray    apiEndpoints;
+
     public final String       embeddingModel;
     public final String       memoryDbPath;
     public final int          memoryTopK;
@@ -88,6 +91,7 @@ public final class AppConfig {
                       boolean think, long maxFileStorageBytes, String sourcePath,
                       boolean allowLlmFetch, boolean allowLlmExec, boolean allowLlmWrite, int maxFetchIterations,
                       boolean allowLlmDb, boolean allowLlmDbWrite, JSONArray dbConnections,
+                      JSONArray apiEndpoints,
                       String embeddingModel, String memoryDbPath, int memoryTopK,
                       double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite,
                       String workspaceDir, JSONArray namedDirectories) {
@@ -106,6 +110,7 @@ public final class AppConfig {
         this.allowLlmDb = allowLlmDb;
         this.allowLlmDbWrite = allowLlmDbWrite;
         this.dbConnections = dbConnections;
+        this.apiEndpoints = apiEndpoints;
         this.embeddingModel = embeddingModel;
         this.memoryDbPath = memoryDbPath;
         this.memoryTopK = memoryTopK;
@@ -137,6 +142,7 @@ public final class AppConfig {
                 DEFAULT_ALLOW_LLM_DB,
                 DEFAULT_ALLOW_LLM_DB_WRITE,
                 new JSONArray(),
+                new JSONArray(),          // api_endpoints
                 DEFAULT_EMBEDDING_MODEL,
                 DEFAULT_MEMORY_DB_PATH,
                 DEFAULT_MEMORY_TOP_K,
@@ -182,8 +188,7 @@ public final class AppConfig {
             return;
         }
 
-        String absPath = wsPath.toString();
-        // Если путь изменился (был относительным или его не было) — обновляем конфиг
+        String absPath = wsPath.toString().replace("\\", "\\\\");
         if (!absPath.equals(cfg.workspaceDir)) {
             cfg.workspaceDir = absPath;
             updateConfigFile("workspace_dir", absPath);
@@ -191,9 +196,6 @@ public final class AppConfig {
         }
     }
 
-    /**
-     * Обновляет значение ключа в JSON-файле, сохраняя все комментарии.
-     */
     private static void updateConfigFile(String key, String value) {
         AppConfig cfg = current;
         if (cfg.sourcePath == null) return;
@@ -202,9 +204,7 @@ public final class AppConfig {
 
         try {
             String text = Files.readString(path, StandardCharsets.UTF_8);
-            // Экранируем обратные слеши для JSON
             String jsonValue = value.replace("\\", "\\\\");
-            // Ищем "key": "value" (с учетом пробелов)
             String regex = "(\"" + key + "\"\\s*:\\s*\")[^\"]*(\")";
             Pattern p = Pattern.compile(regex);
             Matcher m = p.matcher(text);
@@ -304,8 +304,9 @@ public final class AppConfig {
                 + "\n"
                 + "  // Путь к файлу SQLite с записями памяти. Относительный — от\n"
                 + "  // каталога запуска прокси. Здесь хранятся notes, command-шаблоны,\n"
-                + "  // подключения к БД (category=\"db_connection\") и именованные\n"
-                + "  // каталоги (category=\"named_directory\").\n"
+                + "  // подключения к БД (category=\"db_connection\"), именованные\n"
+                + "  // каталоги (category=\"named_directory\") и API-endpoint'ы\n"
+                + "  // (category=\"api_endpoint\").\n"
                 + "  \"memory_db_path\": \"" + DEFAULT_MEMORY_DB_PATH + "\",\n"
                 + "\n"
                 + "  // Сколько top-K записей возвращать при семантическом поиске\n"
@@ -390,6 +391,39 @@ public final class AppConfig {
                 + "  //     }\n"
                 + "  //   ]\n"
                 + "  \"db_connections\": [],\n"
+                + "\n"
+                + "  // ============================================================\n"
+                + "  //  API-Endpoint'ы (переключение LLM-провайдеров)\n"
+                + "  // ============================================================\n"
+                + "  //\n"
+                + "  // Именованные точки подключения к API LLM-провайдеров\n"
+                + "  // (Ollama, OpenAI-совместимые сервисы, Anthropic и т.п.).\n"
+                + "  //\n"
+                + "  // Поля каждой записи:\n"
+                + "  //   name    — уникальное имя (для `model:use <name> <model>`\n"
+                + "  //             и id вида \"<name>/<model>\" в model:list);\n"
+                + "  //   url     — базовый URL без завершающего слэша\n"
+                + "  //             (например http://127.0.0.1:11434 или https://api.example.com);\n"
+                + "  //   api_key — API-ключ (пустая строка = локальный endpoint без ключа).\n"
+                + "  //\n"
+                + "  // Дополнительно такие точки можно создавать/удалять в runtime:\n"
+                + "  //   model:add <name> <url> [api_key=<key>]      — добавить\n"
+                + "  //   model:remove <name>                        — удалить\n"
+                + "  //   model:endpoints                            — список\n"
+                + "  //   model:use <name> <model>                   — переключить активную модель\n"
+                + "  //   model:list                                 — все модели со всех endpoint'ов\n"
+                + "  //\n"
+                + "  // ВАЖНО: точка подключения, добавленная через `model:add`, сохраняется\n"
+                + "  // в долговременной памяти (category=\"api_endpoint\") и переживает рестарт.\n"
+                + "  // Точки из этого массива (source=\"config\") перекрываются\n"
+                + "  // одноимёнными из долговременной памяти.\n"
+                + "  //\n"
+                + "  // Пример:\n"
+                + "  //   \"api_endpoints\": [\n"
+                + "  //     { \"name\": \"local\",  \"url\": \"http://127.0.0.1:11434\", \"api_key\": \"\" },\n"
+                + "  //     { \"name\": \"openai\", \"url\": \"https://api.openai.com\",    \"api_key\": \"sk-...\" }\n"
+                + "  //   ]\n"
+                + "  \"api_endpoints\": [],\n"
                 + "\n"
                 + "  // ============================================================\n"
                 + "  //  Файловое хранилище и Рабочая директория (Workspace)\n"
@@ -481,6 +515,9 @@ public final class AppConfig {
             JSONArray dbConnections = o.optJSONArray("db_connections");
             if (dbConnections == null) dbConnections = new JSONArray();
 
+            JSONArray apiEndpoints = o.optJSONArray("api_endpoints");
+            if (apiEndpoints == null) apiEndpoints = new JSONArray();
+
             String embeddingModel = o.optString("embedding_model", DEFAULT_EMBEDDING_MODEL).trim();
             if (embeddingModel.isEmpty()) embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
@@ -513,6 +550,7 @@ public final class AppConfig {
                     path.toAbsolutePath().toString(),
                     allowLlmFetch, allowLlmExec, allowLlmWrite, maxFetchIterations,
                     allowLlmDb, allowLlmDbWrite, dbConnections,
+                    apiEndpoints,
                     embeddingModel, memoryDbPath, memoryTopK, memoryMinScore,
                     allowLlmMemory, allowLlmMemoryWrite,
                     workspaceDir, namedDirectories);
@@ -569,6 +607,7 @@ public final class AppConfig {
     @Override
     public String toString() {
         return "AppConfig{port=" + port + ", model='" + model + "', allowLlmWrite=" + allowLlmWrite
-                + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length() + "}";
+                + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
+                + ", apiEndpoints=" + apiEndpoints.length() + "}";
     }
 }

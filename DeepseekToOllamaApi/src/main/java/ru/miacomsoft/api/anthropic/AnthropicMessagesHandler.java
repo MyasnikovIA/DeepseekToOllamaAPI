@@ -67,7 +67,7 @@ public final class AnthropicMessagesHandler {
                 ex.sendResponseHeaders(200, 0);
                 OutputStream os = ex.getResponseBody();
                 SseWriter sse = new SseWriter(os);
-                sse.startMessage(AnthropicModelResolver.resolve(req).requested());
+                sse.startMessage(resolveDisplayModel(req));
                 try {
                     String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
                     if (expanded != null) {
@@ -81,7 +81,7 @@ public final class AnthropicMessagesHandler {
             }
         }
 
-        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ ===
+        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ + ENDPOINT ===
         AnthropicModelResolver.ResolvedModel model = AnthropicModelResolver.resolve(req);
 
         JSONArray tools = AnthropicTools.sanitize(req.optJSONArray("tools"));
@@ -142,9 +142,14 @@ public final class AnthropicMessagesHandler {
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
                 + ", think=" + think
-                + ", model=" + modelLabel
+                + ", model=" + model.endpointName() + "/" + modelLabel
+                + ", endpointUrl=" + (model.endpoint() == null ? "?" : model.endpoint().url)
                 + ", isToolMode=" + isToolMode
                 + ", visiblePath=" + visiblePath);
+
+        String displayModel = model.requested().isEmpty()
+                ? model.endpointName() + "/" + model.resolved()
+                : model.requested();
 
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
@@ -156,7 +161,7 @@ public final class AnthropicMessagesHandler {
         SseWriter sse = new SseWriter(os);
 
         if (visiblePath) {
-            sse.startMessage(model.requested());
+            sse.startMessage(displayModel);
             try {
                 int nl = lastUserText.indexOf('\n');
                 String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
@@ -178,10 +183,11 @@ public final class AnthropicMessagesHandler {
 
         try {
             FetchOrchestrator.Result res = FetchOrchestrator.run(
+                    model.endpoint(),
                     parsed.ollamaMessages,
                     tools,
                     model.resolved(),
-                    model.requested(),
+                    displayModel,
                     think,
                     sse,
                     sse::isClosed,
@@ -194,6 +200,18 @@ public final class AnthropicMessagesHandler {
         } catch (Exception e) {
             Log.error(LogSubsystem.MSG, "orchestrator crashed: " + e.getMessage());
             if (!sse.isClosed()) sse.fail("orchestrator crashed: " + e.getMessage());
+        }
+    }
+
+    /** Для терминальных экспандеров, где endpoint/модель ещё не разрешены. */
+    private static String resolveDisplayModel(JSONObject req) {
+        try {
+            AnthropicModelResolver.ResolvedModel m = AnthropicModelResolver.resolve(req);
+            return m.requested().isEmpty()
+                    ? m.endpointName() + "/" + m.resolved()
+                    : m.requested();
+        } catch (Exception e) {
+            return "unknown";
         }
     }
 }

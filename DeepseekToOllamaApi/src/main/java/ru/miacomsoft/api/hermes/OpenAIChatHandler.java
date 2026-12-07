@@ -7,33 +7,22 @@ import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.core.FetchOrchestrator;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
-import ru.miacomsoft.api.core.OllamaClient;
-import ru.miacomsoft.api.core.RuntimeState;
+import ru.miacomsoft.api.anthropic.AnthropicModelResolver;
 import ru.miacomsoft.api.anthropic.AnthropicPrompt;
 import ru.miacomsoft.api.commands.CommandRouter;
 import ru.miacomsoft.api.commands.ContextExpander;
-import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.memory.MemoryTools;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.utils.SseWriter;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Locale;
 
 public final class OpenAIChatHandler {
 
     private static final long MAX_BODY_BYTES = 10L * 1024 * 1024;
-    private static final long MODEL_CACHE_TTL_MS = 5_000L;
-    private static volatile long modelCacheExpiresAt = 0L;
-    private static volatile List<OllamaClient.ModelInfo> modelCache = Collections.emptyList();
 
     private OpenAIChatHandler() {}
-
-    private record ResolvedModel(String requested, String resolved) {}
 
     public static void handle(HttpExchange ex) throws IOException {
         Http.setCors(ex);
@@ -86,7 +75,7 @@ public final class OpenAIChatHandler {
                 OutputStream os = ex.getResponseBody();
                 SseWriter sse = new SseWriter(os);
                 SseWriter.setOpenAIMode(true);
-                sse.startMessage(RuntimeState.getActiveModel());
+                sse.startMessage(resolveDisplayModel(req));
                 try {
                     String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
                     if (expanded != null) {
@@ -102,8 +91,8 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ (теперь она не будет перезаписывать стейт при выполнении команд) ===
-        ResolvedModel model = resolveRequestedModel(req);
+        // === 3. РАЗРЕШЕНИЕ МОДЕЛИ + ENDPOINT ===
+        AnthropicModelResolver.ResolvedModel model = AnthropicModelResolver.resolve(req);
 
         JSONArray tools = sanitizeTools(req.optJSONArray("tools"));
         tools = maybeInjectDbTool(tools);
@@ -168,8 +157,14 @@ public final class OpenAIChatHandler {
         Log.info(LogSubsystem.MSG, "OpenAI req: out ollama messages=" + ollamaMessages.length()
                 + ", tools=" + (tools == null ? 0 : tools.length())
                 + ", isToolMode=" + isToolMode
-                + ", think=" + think + ", model=" + model.resolved()
+                + ", think=" + think
+                + ", model=" + model.endpointName() + "/" + model.resolved()
+                + ", endpointUrl=" + (model.endpoint() == null ? "?" : model.endpoint().url)
                 + ", visiblePath=" + visiblePath);
+
+        String displayModel = model.requested().isEmpty()
+                ? model.endpointName() + "/" + model.resolved()
+                : model.requested();
 
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
@@ -182,7 +177,7 @@ public final class OpenAIChatHandler {
         SseWriter.setOpenAIMode(true);
         try {
             if (visiblePath) {
-                sse.startMessage(model.requested());
+                sse.startMessage(displayModel);
                 try {
                     int nl = lastUserText.indexOf('\n');
                     String query = nl < 0 ? "" : lastUserText.substring(nl + 1).trim();
@@ -236,10 +231,11 @@ public final class OpenAIChatHandler {
             }
 
             FetchOrchestrator.Result res = FetchOrchestrator.run(
+                    model.endpoint(),
                     ollamaMessages,
                     tools,
                     model.resolved(),
-                    model.requested(),
+                    displayModel,
                     think,
                     sse,
                     sse::isClosed,
@@ -257,9 +253,20 @@ public final class OpenAIChatHandler {
         }
     }
 
+    /** Для терминальных экспандеров, где endpoint/модель ещё не разрешены. */
+    private static String resolveDisplayModel(JSONObject req) {
+        try {
+            AnthropicModelResolver.ResolvedModel m = AnthropicModelResolver.resolve(req);
+            return m.requested().isEmpty()
+                    ? m.endpointName() + "/" + m.resolved()
+                    : m.requested();
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
     // ============================================================
-    //  Вспомогательные методы (sanitizeTools, maybeInjectDbTool, replaceLastUserContent, resolveRequestedModel, findAutoAlias, getCachedModels, getLastUserText)
-    //  остаются БЕЗ ИЗМЕНЕНИЙ
+    //  Вспомогательные методы
     // ============================================================
 
     private static JSONArray sanitizeTools(JSONArray originalTools) {
@@ -292,7 +299,7 @@ public final class OpenAIChatHandler {
     private static JSONArray maybeInjectDbTool(JSONArray tools) {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmDb) return tools;
-        if (DbRegistry.isEmpty()) return tools;
+        if (ru.miacomsoft.api.db.DbRegistry.isEmpty()) return tools;
         if (tools == null || tools.length() == 0) return tools;
 
         for (int i = 0; i < tools.length(); i++) {
@@ -354,31 +361,6 @@ public final class OpenAIChatHandler {
             }
             return;
         }
-    }
-
-    private static ResolvedModel resolveRequestedModel(JSONObject req) {
-        String requestedRaw = req.optString("model", "").trim();
-        String active = RuntimeState.getActiveModel();
-        if (requestedRaw.isEmpty()) return new ResolvedModel(active, active);
-        String requestedClean = requestedRaw.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
-
-        List<OllamaClient.ModelInfo> installed = getCachedModels();
-        for (OllamaClient.ModelInfo info : installed) {
-            if (info.name.equals(requestedClean)) {
-                if (!requestedClean.equals(active)) RuntimeState.setActiveModel(requestedClean);
-                return new ResolvedModel(requestedRaw, requestedClean);
-            }
-        }
-        return new ResolvedModel(requestedRaw, active);
-    }
-
-    private static List<OllamaClient.ModelInfo> getCachedModels() {
-        long now = System.currentTimeMillis();
-        if (now >= modelCacheExpiresAt) {
-            modelCache = OllamaClient.getModelsInfo();
-            modelCacheExpiresAt = now + MODEL_CACHE_TTL_MS;
-        }
-        return modelCache;
     }
 
     private static String getLastUserText(JSONObject req) {

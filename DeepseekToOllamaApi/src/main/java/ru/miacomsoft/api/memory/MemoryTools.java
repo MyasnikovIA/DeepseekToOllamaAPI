@@ -12,15 +12,13 @@ import ru.miacomsoft.api.utils.LogSubsystem;
  *
  * Логика инжекта:
  *   - если allow_llm_memory=false или MemoryService выключен — ничего не делаем;
- *   - если tools[] == null или пустой — ничего не делаем (память работает только
- *     в tool-режиме; в text-режиме она недоступна для Hermes и доступна для
- *     Anthropic через [FETCH] recall:/remember:);
+ *   - если tools[] == null или пустой — ничего не делаем;
  *   - добавляем recall_memory, если его ещё нет в tools[];
  *   - добавляем remember_memory, если его ещё нет в tools[] И
  *     allow_llm_memory_write=true.
  *
- * Логика полностью совпадает с прежним AnthropicMessagesHandler.maybeInjectMemoryTools
- * — вынесена сюда, чтобы OpenAI-путь мог её переиспользовать.
+ * Дополнительно: инструмент remember_memory теперь документирует
+ * категорию "api_endpoint" (см. MemoryService.autoRegisterApiEndpoint).
  */
 public final class MemoryTools {
 
@@ -29,14 +27,6 @@ public final class MemoryTools {
 
     private MemoryTools() {}
 
-    /**
-     * Дополняет tools[] инструментами памяти.
-     *
-     * @param tools исходный JSONArray (может быть null).
-     * @param tag   метка для лога ("anthropic" / "openai"), чтобы различать
-     *              источники в логах.
-     * @return новый JSONArray (или исходный, если ничего не добавлено).
-     */
     public static JSONArray maybeInject(JSONArray tools, String tag) {
         AppConfig cfg = AppConfig.current();
         if (!cfg.allowLlmMemory) return tools;
@@ -81,7 +71,8 @@ public final class MemoryTools {
         fn.put("description",
                 "Retrieve entries from long-term memory (SQLite + embeddings). "
                         + "Use mode=\"key\" for exact key lookup, mode=\"search\" for semantic search. "
-                        + "Entries can hold notes, connection parameters, config snippets, command templates.");
+                        + "Entries can hold notes, connection parameters, config snippets, "
+                        + "API endpoint definitions, command templates.");
 
         JSONObject params = new JSONObject();
         params.put("type", "object");
@@ -116,8 +107,13 @@ public final class MemoryTools {
 
     /**
      * remember_memory: { key, value, category? }.
-     * Значение category="db_connection" дополнительно регистрирует
-     * подключение в DbRegistry (см. MemoryService.autoRegisterDbConnection).
+     *
+     * Документированные категории:
+     *   - "text" (по умолчанию)
+     *   - "command"
+     *   - "db_connection"   → авто-регистрация в DbRegistry
+     *   - "api_endpoint"    → авто-регистрация в ApiEndpointRegistry
+     *   - "named_directory" → авто-регистрация в DirectoryRegistry
      */
     public static JSONObject buildRememberMemoryTool() {
         JSONObject tool = new JSONObject();
@@ -127,10 +123,15 @@ public final class MemoryTools {
         fn.put("name", TOOL_REMEMBER);
         fn.put("description",
                 "Persist a key→value entry in long-term memory. "
-                        + "Categories: \"text\" (default), \"command\", \"db_connection\", … . "
+                        + "Categories: \"text\" (default), \"command\", "
+                        + "\"db_connection\", \"api_endpoint\", \"named_directory\". "
                         + "Use category=\"db_connection\" with value like "
-                        + "\"jdbc:<url> user=<u> password=<p> [type=<t>]\" — the connection "
-                        + "will be auto-registered and will survive proxy restarts.");
+                        + "\"jdbc:<url> user=<u> password=<p> [type=<t>]\" — the DB connection "
+                        + "will be auto-registered and survive proxy restarts. "
+                        + "Use category=\"api_endpoint\" with value like "
+                        + "\"url=<url> [api_key=<key>]\" — the LLM-API endpoint will be auto-registered "
+                        + "and available via `model:use <key> <model>` and `model:list`. "
+                        + "Use category=\"named_directory\" with value like \"C:\\\\path\\\\to\\\\dir\".");
 
         JSONObject params = new JSONObject();
         params.put("type", "object");
@@ -150,7 +151,9 @@ public final class MemoryTools {
         JSONObject category = new JSONObject();
         category.put("type", "string");
         category.put("description",
-                "Optional category tag. Use \"db_connection\" for JDBC connection strings.");
+                "Optional category tag. Use \"db_connection\" for JDBC connection strings, "
+                        + "\"api_endpoint\" for LLM-API endpoints (value: \"url=<url> [api_key=<key>]\"), "
+                        + "\"named_directory\" for filesystem directories.");
         props.put("category", category);
 
         params.put("properties", props);

@@ -31,6 +31,7 @@ public final class FetchOrchestrator {
 
     private FetchOrchestrator() {}
 
+    /** Обратно-совместимый вариант: endpoint резолвится из RuntimeState. */
     public static Result run(
             JSONArray initialMessages,
             JSONArray tools,
@@ -41,10 +42,34 @@ public final class FetchOrchestrator {
             BooleanSupplier isClosed,
             LlmDirectiveExtractor extractor
     ) {
-        return run(initialMessages, tools, ollamaModel, displayModel, think, sse, isClosed, false, extractor);
+        return run(OllamaClient.resolveEndpoint(null),
+                initialMessages, tools, ollamaModel, displayModel, think,
+                sse, isClosed, false, extractor);
     }
 
     public static Result run(
+            JSONArray initialMessages,
+            JSONArray tools,
+            String ollamaModel,
+            String displayModel,
+            boolean think,
+            SseWriter sse,
+            BooleanSupplier isClosed,
+            boolean preStarted,
+            LlmDirectiveExtractor extractor
+    ) {
+        return run(OllamaClient.resolveEndpoint(null),
+                initialMessages, tools, ollamaModel, displayModel, think,
+                sse, isClosed, preStarted, extractor);
+    }
+
+    /**
+     * Основная форма: явный endpoint + модель.
+     * Запрос к Ollama всегда идёт на `endpoint`, а не на «активный» из RuntimeState —
+     * это защищает от гонок при параллельных запросах с разными endpoint'ами.
+     */
+    public static Result run(
+            ApiEndpointInfo endpoint,
             JSONArray initialMessages,
             JSONArray tools,
             String ollamaModel,
@@ -106,7 +131,7 @@ public final class FetchOrchestrator {
                 final String[] streamError = {null};
 
                 try {
-                    OllamaClient.chatStream(ollamaReq, new OllamaClient.StreamHandler() {
+                    OllamaClient.chatStream(endpoint, ollamaReq, new OllamaClient.StreamHandler() {
                         @Override
                         public void onLine(String line) {
                             try {
@@ -169,6 +194,7 @@ public final class FetchOrchestrator {
                 String answer = answerSb.toString();
 
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
+                        + " [endpoint=" + (endpoint == null ? "<active>" : endpoint.name) + "]"
                         + ": answer=" + answer.length() + ", thinking=" + thinking.length()
                         + ", directives=" + directives.size());
 

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import ru.miacomsoft.api.anthropic.AnthropicRouter;
+import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
@@ -17,7 +18,6 @@ import ru.miacomsoft.api.utils.LogSubsystem;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.Executors;
 
 public class Main {
@@ -25,28 +25,43 @@ public class Main {
     private static volatile String cachedModel = null;
 
     public static void main(String[] args) throws Exception {
-        // 1. Загружаем конфигурацию
+        // 1. Конфигурация
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
 
-        // 2. Проверяем и создаём рабочую директорию (workspace)
-        // Если путь относительный, он будет преобразован в абсолютный и сохранён в config.json
+        // 2. Workspace
         AppConfig.ensureWorkspace();
 
-        // 3. Загружаем именованные каталоги из конфига
+        // 3. Именованные каталоги
         DirectoryRegistry.loadFromJson(cfg.namedDirectories);
 
-        // 4. Загружаем подключения к БД из конфига
+        // 4. Подключения к БД
         DbRegistry.loadFromJson(cfg.dbConnections);
 
-        // 5. Инициализируем долговременную память (SQLite)
+        // 5. API-endpoint'ы из config.json (source="config")
+        ApiEndpointRegistry.loadFromJson(cfg.apiEndpoints);
+
+        // 6. Долговременная память
         MemoryService.init();
 
-        // 6. Восстанавливаем данные из памяти (они перекрывают config.json)
+        // 7. Восстановление из памяти (перекрывает config)
         MemoryService.rehydrateDbConnections();
         MemoryService.rehydrateNamedDirectories();
+        MemoryService.rehydrateApiEndpoints();
 
-        // 7. Выводим диагностику
+        // Если в реестре endpoint'ов пусто — добавим "local" из cfg.ollamaUrl,
+        // чтобы `model:list`, `model:use` и т.п. работали сразу после старта.
+        if (ApiEndpointRegistry.isEmpty()) {
+            ru.miacomsoft.api.core.ApiEndpointInfo local =
+                    new ru.miacomsoft.api.core.ApiEndpointInfo(
+                            RuntimeState.DEFAULT_ENDPOINT_NAME,
+                            cfg.ollamaUrl, "", "config");
+            ApiEndpointRegistry.put(local);
+            Log.info(LogSubsystem.SERVER, "registered default endpoint '"
+                    + RuntimeState.DEFAULT_ENDPOINT_NAME + "' → " + cfg.ollamaUrl);
+        }
+
+        // 8. Диагностика
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
         Log.info(LogSubsystem.SERVER, "config: " + cfg);
         Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
@@ -56,19 +71,25 @@ public class Main {
                 ? "<none>" : DirectoryRegistry.size() + " -> " + String.join(", ", DirectoryRegistry.list().stream().map(d -> d.name).toList())));
         Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
                 ? "<none>" : DbRegistry.size() + " -> " + String.join(", ", DbRegistry.list().stream().map(c -> c.name).toList())));
+        Log.info(LogSubsystem.SERVER, "api_endpoints: " + (ApiEndpointRegistry.isEmpty()
+                ? "<none>"
+                : ApiEndpointRegistry.size() + " -> " + ApiEndpointRegistry.summaryWithSources()));
         Log.info(LogSubsystem.SERVER, "memory: " + (MemoryService.enabled()
                 ? "enabled (entries=" + MemoryService.count() + ")" : "disabled"));
         System.out.println();
 
-        // 8. Выбираем модель Ollama
-        List<String> installed = listInstalledModels(cfg.ollamaUrl);
+        // 9. Активный endpoint + выбор модели
+        RuntimeState.setActiveEndpointName(ApiEndpointRegistry.firstEndpointName());
+
+        List<String> installed = listInstalledModels();
         cachedModel = chooseModel(installed, cfg.model);
+        RuntimeState.setActiveModel(cachedModel);
+        Log.info(LogSubsystem.SERVER, "selected endpoint: " + RuntimeState.getActiveEndpointName()
+                + " (" + RuntimeState.getActiveEndpointUrl() + ")");
         Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
         System.out.println();
 
-        RuntimeState.setActiveModel(cachedModel);
-
-        // 9. Запускаем HTTP-сервер
+        // 10. HTTP-сервер
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
 
@@ -95,10 +116,10 @@ public class Main {
         return installed.get(0);
     }
 
-    private static List<String> listInstalledModels(String ollamaUrl) {
+    private static List<String> listInstalledModels() {
         List<String> names = new ArrayList<>();
         try {
-            JSONObject tags = OllamaClient.tags();
+            JSONObject tags = OllamaClient.tags();   // активный endpoint
             JSONArray models = tags.optJSONArray("models");
             if (models != null) {
                 for (int i = 0; i < models.length(); i++) {

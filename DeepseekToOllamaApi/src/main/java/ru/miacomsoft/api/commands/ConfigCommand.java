@@ -2,6 +2,8 @@ package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
+import ru.miacomsoft.api.core.ApiEndpointInfo;
+import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.DirectoryInfo;
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
@@ -55,7 +57,8 @@ public class ConfigCommand implements Command {
 
     @Override
     public String getDescription() {
-        return "Inspect or reload the active configuration (config.json).";
+        return "Inspect or reload the active configuration (config.json). "
+                + "`config:show` also lists saved API endpoints.";
     }
 
     private String buildShowText() {
@@ -70,10 +73,15 @@ public class ConfigCommand implements Command {
         sb.append("- model: `").append(cfg.model).append("`\n");
         sb.append("- think: `").append(cfg.think).append("`\n");
         sb.append("- workspace_dir: `").append(RuntimeState.getWorkspaceDir()).append("`")
-                .append(RuntimeState.getWorkspaceDir().equals(cfg.workspaceDir) ? "" : " *(runtime override)*").append("\n");
+                .append(RuntimeState.getWorkspaceDir().equals(cfg.workspaceDir)
+                        ? "" : " *(runtime override)*").append("\n");
+        sb.append("- active endpoint: `").append(RuntimeState.getActiveEndpointName()).append("`\n");
+        sb.append("- active endpoint URL: `").append(RuntimeState.getActiveEndpointUrl()).append("`\n");
+        sb.append("- active model: `").append(RuntimeState.getActiveModel()).append("`\n");
 
         sb.append("\n### Auth\n");
-        sb.append("- api_keys: ").append(cfg.apiKeys.isEmpty() ? "`<empty>`" : "`" + cfg.apiKeys.size() + "`").append("\n");
+        sb.append("- api_keys: ").append(cfg.apiKeys.isEmpty()
+                ? "`<empty>`" : "`" + cfg.apiKeys.size() + "`").append("\n");
 
         sb.append("\n### LLM permissions\n");
         sb.append("- allow_llm_fetch: `").append(cfg.allowLlmFetch).append("`\n");
@@ -92,12 +100,28 @@ public class ConfigCommand implements Command {
         } else {
             sb.append("- named_directories: `").append(dirs.size()).append("`\n");
             for (DirectoryInfo d : dirs) {
-                sb.append("  - `@").append(d.name).append("/` → `").append(d.path).append("` (").append(d.source).append(")\n");
+                sb.append("  - `@").append(d.name).append("/` → `").append(d.path)
+                        .append("` (").append(d.source).append(")\n");
             }
         }
 
         sb.append("\n### Database\n");
         sb.append("- db_connections: `").append(DbRegistry.size()).append("`\n");
+
+        sb.append("\n### API Endpoints\n");
+        List<ApiEndpointInfo> eps = ApiEndpointRegistry.list();
+        sb.append("- api_endpoints: `").append(eps.size()).append("`\n");
+        if (eps.isEmpty()) {
+            sb.append("  *(empty — only active `cfg.ollama_url` is used as 'local')*\n");
+        } else {
+            for (ApiEndpointInfo ep : eps) {
+                sb.append("  - `").append(ep.name).append("` → `").append(ep.url)
+                        .append("` (").append(ep.source)
+                        .append(", key=").append(ep.maskedApiKey()).append(")\n");
+            }
+        }
+        sb.append("- active endpoint: `").append(RuntimeState.getActiveEndpointName())
+                .append("` → `").append(RuntimeState.getActiveEndpointUrl()).append("`\n");
 
         sb.append("\n### Long-term memory\n");
         sb.append("- embedding_model: `").append(cfg.embeddingModel).append("`\n");
@@ -147,14 +171,40 @@ public class ConfigCommand implements Command {
             }
         }
 
+        // API endpoints reachability
+        for (ApiEndpointInfo ep : ApiEndpointRegistry.list()) {
+            try {
+                var tags = OllamaClient.tags(ep);
+                var models = tags.optJSONArray("models");
+                int count = models == null ? 0 : models.length();
+                ok.add("endpoint `" + ep.name + "` reachable (" + count + " model(s), "
+                        + ep.url + ")");
+            } catch (Exception e) {
+                String msg = e.getMessage();
+                if (msg != null && msg.length() > 120) msg = msg.substring(0, 120) + "…";
+                err.add("endpoint `" + ep.name + "` unreachable (" + ep.url + "): " + msg);
+            }
+        }
+
         StringBuilder sb = new StringBuilder();
         sb.append("**Config check**\n\n");
         if (err.isEmpty() && warn.isEmpty()) sb.append("✅ All checks passed.\n");
-        else sb.append("Errors: ").append(err.size()).append(", warnings: ").append(warn.size()).append(", ok: ").append(ok.size()).append("\n");
+        else sb.append("Errors: ").append(err.size())
+                .append(", warnings: ").append(warn.size())
+                .append(", ok: ").append(ok.size()).append("\n");
 
-        if (!err.isEmpty()) { sb.append("\n### ❌ Errors\n"); for (String e : err) sb.append("- ").append(e).append("\n"); }
-        if (!warn.isEmpty()) { sb.append("\n### ⚠️ Warnings\n"); for (String w : warn) sb.append("- ").append(w).append("\n"); }
-        if (!ok.isEmpty()) { sb.append("\n### ✅ OK\n"); for (String s : ok) sb.append("- ").append(s).append("\n"); }
+        if (!err.isEmpty()) {
+            sb.append("\n### ❌ Errors\n");
+            for (String e : err) sb.append("- ").append(e).append("\n");
+        }
+        if (!warn.isEmpty()) {
+            sb.append("\n### ⚠️ Warnings\n");
+            for (String w : warn) sb.append("- ").append(w).append("\n");
+        }
+        if (!ok.isEmpty()) {
+            sb.append("\n### ✅ OK\n");
+            for (String s : ok) sb.append("- ").append(s).append("\n");
+        }
         return sb.toString();
     }
 
@@ -164,8 +214,10 @@ public class ConfigCommand implements Command {
     }
 
     private String buildReloadText() {
-        return "⚠️ Reload not fully implemented for directories in this version.\n"
-                + "Please restart the proxy to apply changes to config.json.\n";
+        return "⚠️ Reload not fully implemented for directories/endpoints in this version.\n"
+                + "Please restart the proxy to apply changes to config.json.\n"
+                + "(Runtime endpoints added with `model:add` are persisted in long-term memory "
+                + "and are restored automatically on next start.)\n";
     }
 
     private static void respondWithText(HttpExchange ex, String text) throws IOException {

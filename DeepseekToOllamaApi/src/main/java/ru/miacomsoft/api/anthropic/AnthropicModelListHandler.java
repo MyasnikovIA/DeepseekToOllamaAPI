@@ -3,22 +3,22 @@ package ru.miacomsoft.api.anthropic;
 import com.sun.net.httpserver.HttpExchange;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import ru.miacomsoft.api.utils.Http;
+import ru.miacomsoft.api.core.ApiEndpointInfo;
+import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
+import ru.miacomsoft.api.core.RuntimeState;
+import ru.miacomsoft.api.utils.Http;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * GET /anthropic/v1/models
  *
- * Возвращает список всех моделей, установленных в Ollama, в формате
- * Anthropic Models API.
- *
- * В поля "id" и "display_name" добавлен размер модели в ГБ.
- * Например: "qwen3.6:27b (16.2 GB)".
- * При получении запроса этот суффикс будет отрезан.
+ * Возвращает модели со ВСЕХ сохранённых endpoint'ов в Anthropic Models API.
+ * id = "<endpoint>/<model> (size)". display_name содержит тот же путь с пробелами.
  */
 public final class AnthropicModelListHandler {
 
@@ -34,24 +34,40 @@ public final class AnthropicModelListHandler {
             return;
         }
 
-        List<OllamaClient.ModelInfo> installed = OllamaClient.getModelsInfo();
+        String activeEp = RuntimeState.getActiveEndpointName();
+        String activeModel = RuntimeState.getActiveModel();
+
+        List<ApiEndpointInfo> endpoints = allEndpointsOrFallback();
 
         JSONArray data = new JSONArray();
-        for (OllamaClient.ModelInfo info : installed) {
-            if (info.name == null || info.name.isEmpty()) continue;
+        List<String> failures = new ArrayList<>();
 
-            String sizeSuffix = info.sizeBytes > 0
-                    ? " (" + formatSize(info.sizeBytes) + ")"
-                    : "";
+        for (ApiEndpointInfo ep : endpoints) {
+            List<OllamaClient.ModelInfo> models;
+            try {
+                models = OllamaClient.getModelsInfo(ep);
+            } catch (Exception e) {
+                failures.add(ep.name + ": " + e.getMessage());
+                continue;
+            }
+            for (OllamaClient.ModelInfo info : models) {
+                if (info.name == null || info.name.isEmpty()) continue;
 
-            String idWithSize = info.name + sizeSuffix;
+                String sizeSuffix = info.sizeBytes > 0
+                        ? " (" + formatSize(info.sizeBytes) + ")"
+                        : "";
+                String id = ep.name + "/" + info.name + sizeSuffix;
 
-            JSONObject item = new JSONObject();
-            item.put("type", "model");
-            item.put("id", idWithSize);
-            item.put("display_name", displayName(info.name) + sizeSuffix);
-            item.put("created_at", CREATED_AT);
-            data.put(item);
+                JSONObject item = new JSONObject();
+                item.put("type", "model");
+                item.put("id", id);
+                item.put("display_name", ep.name + " / " + displayName(info.name) + sizeSuffix);
+                item.put("created_at", CREATED_AT);
+                item.put("endpoint", ep.name);
+                item.put("model", info.name);
+                item.put("active", ep.name.equals(activeEp) && info.name.equals(activeModel));
+                data.put(item);
+            }
         }
 
         JSONObject resp = new JSONObject();
@@ -65,18 +81,31 @@ public final class AnthropicModelListHandler {
             resp.put("last_id", JSONObject.NULL);
         }
 
-        System.out.println("[MODELS] GET /anthropic/v1/models → " + data.length() + " model(s)");
+        System.out.println("[MODELS] GET /anthropic/v1/models → "
+                + data.length() + " model(s) across "
+                + endpoints.size() + " endpoint(s), active="
+                + activeEp + "/" + activeModel
+                + (failures.isEmpty() ? "" : ", failed=" + failures.size()));
         Http.writeJson(ex, 200, resp);
+    }
+
+    private static List<ApiEndpointInfo> allEndpointsOrFallback() {
+        List<ApiEndpointInfo> all = new ArrayList<>(ApiEndpointRegistry.list());
+        boolean activeInList = all.stream()
+                .anyMatch(e -> e.name.equals(RuntimeState.getActiveEndpointName()));
+        if (!activeInList) {
+            all.add(0, new ApiEndpointInfo(
+                    RuntimeState.getActiveEndpointName(),
+                    RuntimeState.getActiveEndpointUrl(),
+                    "", "runtime"));
+        }
+        return all;
     }
 
     private static String displayName(String id) {
         String name = id;
         if (name.endsWith(":latest")) {
             name = name.substring(0, name.length() - ":latest".length());
-        }
-        int slash = name.lastIndexOf('/');
-        if (slash >= 0 && slash < name.length() - 1) {
-            name = name.substring(slash + 1);
         }
         return name.isEmpty() ? id : name;
     }

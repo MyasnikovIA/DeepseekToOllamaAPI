@@ -1,6 +1,7 @@
 package ru.miacomsoft.api.commands;
 
 import com.sun.net.httpserver.HttpExchange;
+import ru.miacomsoft.api.core.RuntimeState;
 import ru.miacomsoft.api.memory.MemoryService;
 import ru.miacomsoft.api.utils.Http;
 import ru.miacomsoft.api.core.OllamaClient;
@@ -18,18 +19,15 @@ import java.util.Locale;
  * Команда "embed:" — управление моделью embeddings (для RAG долговременной памяти).
  *
  *   embed:               — синоним "embed:list"
- *   embed:list           — только embedding-модели (по эвристике имени)
- *   embed:list-all       — все модели Ollama с пометкой [embedding]/[chat]
- *   embed:current        — показать текущую embedding-модель
- *   embed:<model>        — переключить активную embedding-модель
+ *   embed:list           — только embedding-модели (с активного endpoint'а)
+ *   embed:list-all       — все модели с активного endpoint'а
+ *   embed:current        — показать текущую embedding-модель и активный endpoint
+ *   embed:<model>        — переключить активную embedding-модель (должна быть
+ *                          установлена на активном endpoint'е)
  *
  * Активная embedding-модель хранится в MemoryService (отдельно от активной
  * chat-модели RuntimeState). Команда "model:" не влияет на embeddings.
- *
- * Перехват: matches() срабатывает на "embed", "embed:", "embed:list",
- * "embed: list" и т.п. — то есть префикс "embed:" без обязательного пробела.
- * Это гарантирует, что запрос НЕ уйдёт в LLM, а выполнится в приложении:
- * OllamaClient.getModelsInfo() → /api/tags → фильтр по isEmbedding/isLikelyEmbedding.
+ * Embedding всегда вычисляется на АКТИВНОМ endpoint'е (обычно — локальный Ollama).
  */
 public class EmbedCommand implements Command {
 
@@ -60,36 +58,39 @@ public class EmbedCommand implements Command {
 
             List<OllamaClient.ModelInfo> installed = OllamaClient.getModelsInfo();
             String current = MemoryService.getEmbeddingModel();
+            String endpoint = RuntimeState.getActiveEndpointName();
+            String endpointUrl = RuntimeState.getActiveEndpointUrl();
 
             if (args.isEmpty() || lowerArgs.equals("list") || lowerArgs.equals("list-all")) {
                 boolean onlyEmb = !lowerArgs.equals("list-all");
 
-                // Явный маркер перехвата: из лога видно, что команда ушла
-                // в приложение, а не в LLM. Считаем «кандидатов в embed»
-                // той же эвристикой, что и buildListText, чтобы цифры совпадали.
                 long embCount = 0;
                 for (OllamaClient.ModelInfo m : installed) {
                     if (m.isEmbedding || isLikelyEmbedding(m.name)) embCount++;
                 }
                 Log.info(LogSubsystem.EMBED,
-                        "embed:list intercepted — Ollama /api/tags → " + installed.size()
-                                + " model(s), of which " + embCount
+                        "embed:list intercepted — endpoint='" + endpoint + "' → "
+                                + installed.size() + " model(s), of which " + embCount
                                 + " look like embedding-type; filter="
                                 + (onlyEmb ? "embedding-only" : "all"));
 
-                sse.textDelta(buildListText(installed, current, onlyEmb));
+                sse.textDelta(buildListText(installed, current, onlyEmb,
+                        endpoint, endpointUrl));
             } else if (lowerArgs.equals("current")) {
-                sse.textDelta("**Current embedding model:** `"
-                        + (current == null ? "<not set>" : current) + "`\n");
+                StringBuilder sb = new StringBuilder();
+                sb.append("**Current embedding model:** `")
+                        .append(current == null ? "<not set>" : current).append("`\n")
+                        .append("- endpoint: `").append(endpoint).append("`\n")
+                        .append("- endpoint URL: `").append(endpointUrl).append("`\n");
+                sse.textDelta(sb.toString());
             } else {
-                // Переключение модели
                 String newModel = args.trim();
                 boolean found = installed.stream().anyMatch(m -> m.name.equals(newModel));
-
                 boolean looksEmbedding = isLikelyEmbedding(newModel);
 
                 if (!found) {
-                    sse.textDelta("❌ Model `" + newModel + "` is not installed in Ollama.\n"
+                    sse.textDelta("❌ Model `" + newModel + "` is not installed on endpoint `"
+                            + endpoint + "` (" + endpointUrl + ").\n"
                             + "Run `embed:list` to see available embedding models.\n");
                 } else if (!looksEmbedding) {
                     sse.textDelta("⚠️ Model `" + newModel + "` does not look like an embedding model "
@@ -117,22 +118,27 @@ public class EmbedCommand implements Command {
     @Override
     public String getDescription() {
         return "Manage the embedding model used for long-term memory (RAG). "
-                + "`embed:list` — show embedding models only, `embed:list-all` — all installed, "
-                + "`embed:current` — show current, `embed:<model>` — switch. "
-                + "Separate from the chat model (`model:`).";
+                + "`embed:list` — show embedding models only (from active endpoint), "
+                + "`embed:list-all` — all installed, `embed:current` — show current, "
+                + "`embed:<model>` — switch. Separate from the chat model (`model:`). "
+                + "Embeddings always run on the ACTIVE endpoint.";
     }
 
     // ============================================================
     //  Помощники
     // ============================================================
 
-    private String buildListText(List<OllamaClient.ModelInfo> installed, String current, boolean onlyEmbedding) {
+    private String buildListText(List<OllamaClient.ModelInfo> installed,
+                                 String current, boolean onlyEmbedding,
+                                 String endpoint, String endpointUrl) {
         StringBuilder sb = new StringBuilder();
         sb.append("**Current embedding model:** `")
-                .append(current == null ? "<not set>" : current).append("`\n\n");
+                .append(current == null ? "<not set>" : current).append("`\n")
+                .append("**Endpoint:** `").append(endpoint).append("` (")
+                .append(endpointUrl).append(")\n\n");
 
         if (installed.isEmpty()) {
-            sb.append("*No models found or Ollama is unreachable.*\n");
+            sb.append("*No models found or endpoint unreachable.*\n");
             return sb.toString();
         }
 
@@ -143,7 +149,8 @@ public class EmbedCommand implements Command {
         }
 
         if (filtered.isEmpty()) {
-            sb.append("*No embedding models found.* Try `embed:list-all` to see all installed models.\n");
+            sb.append("*No embedding models found on this endpoint.* ")
+                    .append("Try `embed:list-all` to see all installed models.\n");
             return sb.toString();
         }
 
@@ -162,7 +169,6 @@ public class EmbedCommand implements Command {
         return sb.toString();
     }
 
-    /** Эвристика: имя похоже на embedding-модель. */
     private static boolean isLikelyEmbedding(String name) {
         if (name == null) return false;
         String l = name.toLowerCase(Locale.ROOT);
