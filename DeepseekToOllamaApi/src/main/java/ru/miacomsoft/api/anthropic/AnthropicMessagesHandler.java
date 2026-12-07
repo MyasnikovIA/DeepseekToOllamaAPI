@@ -46,17 +46,23 @@ public final class AnthropicMessagesHandler {
             return;
         }
 
+        // === temperature: клиент может присылать в теле запроса; иначе — из config ===
+        double temperature = req.optDouble("temperature", AppConfig.current().temperature);
+        if (Double.isNaN(temperature) || temperature < 0.0 || temperature > 2.0) {
+            temperature = AppConfig.current().temperature;
+        }
+
         String lastUserText = AnthropicInputParser.getLastUserText(req);
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
-        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД (model:list, db:list, ddl:, frm:, и т.д.) ===
+        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД ===
         if (!visiblePath && lastUserText != null) {
             if (CommandRouter.tryExecute(ex, lastUserText)) {
                 return;
             }
         }
 
-        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (sql:, recall:, и т.д.) ===
+        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ ===
         if (!visiblePath && lastUserText != null) {
             ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
             if (exp != null && exp.isTerminal(lastUserText)) {
@@ -77,7 +83,7 @@ public final class AnthropicMessagesHandler {
                 } catch (Exception e) {
                     sse.fail("context expansion failed: " + e.getMessage());
                 }
-                return; // Завершаем, LLM не вызывается
+                return;
             }
         }
 
@@ -142,6 +148,7 @@ public final class AnthropicMessagesHandler {
                 + ", out ollama messages=" + parsed.ollamaMessages.length()
                 + ", inlineDocs=" + parsed.inlineDocCount
                 + ", think=" + think
+                + ", temperature=" + temperature
                 + ", model=" + model.endpointName() + "/" + modelLabel
                 + ", endpointUrl=" + (model.endpoint() == null ? "?" : model.endpoint().url)
                 + ", isToolMode=" + isToolMode
@@ -189,6 +196,7 @@ public final class AnthropicMessagesHandler {
                     model.resolved(),
                     displayModel,
                     think,
+                    temperature,
                     sse,
                     sse::isClosed,
                     visiblePath,
@@ -203,7 +211,6 @@ public final class AnthropicMessagesHandler {
         }
     }
 
-    /** Для терминальных экспандеров, где endpoint/модель ещё не разрешены. */
     private static String resolveDisplayModel(JSONObject req) {
         try {
             AnthropicModelResolver.ResolvedModel m = AnthropicModelResolver.resolve(req);

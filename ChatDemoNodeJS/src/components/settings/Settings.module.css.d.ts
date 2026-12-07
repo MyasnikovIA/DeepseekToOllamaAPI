@@ -30,12 +30,17 @@ declare const styles: {
   readonly "apiKeyMask": string;
   readonly "divider": string;
   readonly "confirm": string;
+  readonly "systemPromptField": string;
+  readonly "systemPromptTextarea": string;
+  readonly "temperatureField": string;
+  readonly "temperatureSlider": string;
+  readonly "temperatureValue": string;
   readonly "cellButton": string;
   readonly "mobileConfirm": string;
   readonly "importConfirm": string;
   readonly "importConfirmText": string;
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
+  readonly "apiOriginValue": string;
 };
 export = styles;
-

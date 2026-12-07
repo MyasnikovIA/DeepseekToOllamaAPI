@@ -49,6 +49,15 @@ public final class AppConfig {
 
     public static final String  DEFAULT_WORKSPACE_DIR      = "workspace";
 
+    /** Системный промпт по умолчанию: клиент загружает его в настройки при первом запуске. */
+    public static final String  DEFAULT_SYSTEM_PROMPT =
+            "You are a helpful, harmless, and honest AI assistant. "
+                    + "Answer clearly and concisely. If you are unsure, say so. "
+                    + "Follow the user instructions and formatting preferences.";
+
+    /** Температура генерации по умолчанию (0.0 – 2.0). */
+    public static final double  DEFAULT_TEMPERATURE        = 0.7;
+
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
             "java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
             "py", "py3", "rb", "go", "rs", "c", "cpp", "cxx", "cc", "h", "hpp", "hh",
@@ -89,14 +98,16 @@ public final class AppConfig {
     public final boolean      allowLlmMemoryWrite;
 
     // === Python execution ===
-    /** true — LLM может вызывать python-сессии через [FETCH] python: и native tool. */
     public final boolean      allowLlmPython;
-    /** Имя/путь исполняемого файла python. Пустая строка — автодетект при старте сессии. */
     public final String       pythonExecutable;
-    /** 0 — не таймаутить сессию по простою. Иначе — убить через N секунд простоя. */
     public final int          pythonSessionIdleTimeoutSec;
 
-    // Поле не final, так как при старте может быть заменено на абсолютный путь
+    // === LLM defaults for client ===
+    /** Системный промпт по умолчанию, загружается клиентом в настройки. */
+    public final String       systemPrompt;
+    /** Температура по умолчанию, клиент показывает её в настройках и отправляет обратно. */
+    public final double       temperature;
+
     public volatile String    workspaceDir;
     public final JSONArray    namedDirectories;
 
@@ -109,7 +120,8 @@ public final class AppConfig {
                       String embeddingModel, String memoryDbPath, int memoryTopK,
                       double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite,
                       boolean allowLlmPython, String pythonExecutable, int pythonSessionIdleTimeoutSec,
-                      String workspaceDir, JSONArray namedDirectories) {
+                      String workspaceDir, JSONArray namedDirectories,
+                      String systemPrompt, double temperature) {
         this.port = port;
         this.ollamaUrl = ollamaUrl;
         this.model = model;
@@ -137,6 +149,8 @@ public final class AppConfig {
         this.pythonSessionIdleTimeoutSec = pythonSessionIdleTimeoutSec;
         this.workspaceDir = workspaceDir;
         this.namedDirectories = namedDirectories;
+        this.systemPrompt = systemPrompt;
+        this.temperature = temperature;
     }
 
     public static AppConfig current() { return current; }
@@ -160,7 +174,7 @@ public final class AppConfig {
                 DEFAULT_ALLOW_LLM_DB,
                 DEFAULT_ALLOW_LLM_DB_WRITE,
                 new JSONArray(),
-                new JSONArray(),          // api_endpoints
+                new JSONArray(),
                 DEFAULT_EMBEDDING_MODEL,
                 DEFAULT_MEMORY_DB_PATH,
                 DEFAULT_MEMORY_TOP_K,
@@ -171,7 +185,9 @@ public final class AppConfig {
                 DEFAULT_PYTHON_EXECUTABLE,
                 DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC,
                 DEFAULT_WORKSPACE_DIR,
-                new JSONArray());
+                new JSONArray(),
+                DEFAULT_SYSTEM_PROMPT,
+                DEFAULT_TEMPERATURE);
     }
 
     public static AppConfig load(String[] args) {
@@ -187,11 +203,6 @@ public final class AppConfig {
         return createAndLoadDefault();
     }
 
-    /**
-     * Проверяет и создаёт рабочую директорию.
-     * Если путь относительный, он разрешается относительно user.dir,
-     * создаётся, а затем абсолютный путь записывается в config.json.
-     */
     public static void ensureWorkspace() {
         AppConfig cfg = current;
         if (cfg == null) return;
@@ -312,6 +323,21 @@ public final class AppConfig {
                 + "  // (deepseek-r1, qwen3, ...). Клиент может переопределить через\n"
                 + "  // параметр запроса \"think\".\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
+                + "\n"
+                + "  // ============================================================\n"
+                + "  //  LLM: системный промпт и температура\n"
+                + "  // ============================================================\n"
+                + "  //\n"
+                + "  // Системный промпт по умолчанию. Клиент загружает его в настройки\n"
+                + "  // (браузер, localStorage) при первом запуске. Пользователь может\n"
+                + "  // изменить его в интерфейсе. Итоговый запрос к LLM содержит этот\n"
+                + "  // текст плюс служебные блоки (tool mode / fetch protocol).\n"
+                + "  \"system_prompt\": \"" + DEFAULT_SYSTEM_PROMPT + "\",\n"
+                + "\n"
+                + "  // Температура генерации (0.0 – 2.0). Клиент загружает её в настройки\n"
+                + "  // и отправляет обратно в каждом запросе. Меньше — стабильнее ответы,\n"
+                + "  // больше — разнообразнее. По умолчанию 0.7.\n"
+                + "  \"temperature\": " + DEFAULT_TEMPERATURE + ",\n"
                 + "\n"
                 + "  // ============================================================\n"
                 + "  //  Долговременная память (RAG: SQLite + embeddings)\n"
@@ -589,6 +615,15 @@ public final class AppConfig {
             JSONArray namedDirectories = o.optJSONArray("named_directories");
             if (namedDirectories == null) namedDirectories = new JSONArray();
 
+            // === LLM defaults for client ===
+            String systemPrompt = o.optString("system_prompt", DEFAULT_SYSTEM_PROMPT).trim();
+            if (systemPrompt.isEmpty()) systemPrompt = DEFAULT_SYSTEM_PROMPT;
+
+            double temperature = o.optDouble("temperature", DEFAULT_TEMPERATURE);
+            if (Double.isNaN(temperature) || temperature < 0.0 || temperature > 2.0) {
+                temperature = DEFAULT_TEMPERATURE;
+            }
+
             Log.info(LogSubsystem.CONFIG, "loaded: " + path.toAbsolutePath());
 
             return new AppConfig(
@@ -604,7 +639,8 @@ public final class AppConfig {
                     embeddingModel, memoryDbPath, memoryTopK, memoryMinScore,
                     allowLlmMemory, allowLlmMemoryWrite,
                     allowLlmPython, pythonExecutable, pythonSessionIdleTimeoutSec,
-                    workspaceDir, namedDirectories);
+                    workspaceDir, namedDirectories,
+                    systemPrompt, temperature);
         } catch (IOException | RuntimeException e) {
             if (required) throw new RuntimeException("cannot load config: " + path, e);
             return defaults();
@@ -661,6 +697,8 @@ public final class AppConfig {
                 + ", allowLlmPython=" + allowLlmPython
                 + ", pythonExecutable='" + (pythonExecutable.isEmpty() ? "<auto>" : pythonExecutable) + "'"
                 + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
-                + ", apiEndpoints=" + apiEndpoints.length() + "}";
+                + ", apiEndpoints=" + apiEndpoints.length()
+                + ", temperature=" + temperature
+                + ", systemPrompt.length=" + (systemPrompt == null ? 0 : systemPrompt.length()) + "}";
     }
 }

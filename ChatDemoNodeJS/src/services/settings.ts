@@ -7,7 +7,7 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：API Key、API 地址、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
+/** 本机设置，存 localStorage：API Key、API 地址、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态、系统提示词、温度 */
 type Settings = {
   apiKey: string | null
   apiOrigin: string
@@ -18,8 +18,11 @@ type Settings = {
   ttsVoice: TtsVoice
   thinking: boolean
   search: boolean
-  autoRead: boolean // <-- НОВОЕ ПОЛЕ
+  autoRead: boolean
   siderCollapsed: boolean
+  // === LLM defaults, seeded from /api/config/public on first launch ===
+  systemPrompt: string
+  temperature: number
 }
 
 const KEYS = {
@@ -32,9 +35,15 @@ const KEYS = {
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
-  autoRead: 'chat-demo:auto-read', // <-- НОВЫЙ КЛЮЧ
+  autoRead: 'chat-demo:auto-read',
   siderCollapsed: 'chat-demo:sider-collapsed',
+  systemPrompt: 'chat-demo:system-prompt',
+  temperature: 'chat-demo:temperature',
 } as const
+
+/** Значение по умолчанию, если localStorage пуст и сервер недоступен. */
+export const DEFAULT_SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+export const DEFAULT_TEMPERATURE = 0.7
 
 const read = (key: string) => {
   try {
@@ -133,6 +142,17 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+/** 首次加载时用该值；真正的默认值由 fetchPublicConfig 从服务端拉取并写入。 */
+const initialSystemPrompt = (): string => read(KEYS.systemPrompt) ?? DEFAULT_SYSTEM_PROMPT
+
+const initialTemperature = (): number => {
+  const saved = read(KEYS.temperature)
+  if (saved == null) return DEFAULT_TEMPERATURE
+  const n = Number(saved)
+  if (!Number.isFinite(n) || n < 0 || n > 2) return DEFAULT_TEMPERATURE
+  return n
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey) || 'local-dev',
   apiOrigin: initialApiOrigin(),
@@ -143,8 +163,10 @@ export const useSettings = create<Settings>(() => ({
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
-  autoRead: read(KEYS.autoRead) === 'true', // <-- ПО УМОЛЧАНИЮ ВЫКЛЮЧЕНО
+  autoRead: read(KEYS.autoRead) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+  systemPrompt: initialSystemPrompt(),
+  temperature: initialTemperature(),
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -173,6 +195,7 @@ export const setApiKey = (apiKey: string | null) => {
   useSettings.setState({ apiKey })
 }
 
+/** 保存 API 地址；返回 false 表示地址无效。 */
 export const setApiOrigin = (value: string): boolean => {
   const apiOrigin = normalizeApiOrigin(value)
   if (!apiOrigin) {
@@ -211,4 +234,63 @@ export const setAutoRead = (autoRead: boolean) => {
 export const setSiderCollapsed = (siderCollapsed: boolean) => {
   write(KEYS.siderCollapsed, String(siderCollapsed))
   useSettings.setState({ siderCollapsed })
+}
+
+/** Сохранить системный промпт (пользовательский). */
+export const saveSystemPrompt = (systemPrompt: string) => {
+  write(KEYS.systemPrompt, systemPrompt)
+  useSettings.setState({ systemPrompt })
+}
+
+/** Сохранить температуру (0.0 – 2.0). */
+export const saveTemperature = (temperature: number) => {
+  const normalized =
+    Number.isFinite(temperature) && temperature >= 0 && temperature <= 2
+      ? temperature
+      : DEFAULT_TEMPERATURE
+  write(KEYS.temperature, String(normalized))
+  useSettings.setState({ temperature: normalized })
+}
+
+/**
+ * Загрузить дефолты с сервера (system_prompt, temperature) и применить их
+ * ТОЛЬКО если пользователь ещё не сохранял эти поля в localStorage.
+ * Сетевые ошибки игнорируются: клиент продолжит со значениями по умолчанию.
+ */
+export const fetchPublicConfig = async (): Promise<void> => {
+  const { apiOrigin, apiKey } = useSettings.getState()
+  try {
+    const resp = await fetch(`${apiOrigin}/api/config/public`, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    })
+    if (!resp.ok) {
+      return
+    }
+    const data = (await resp.json()) as {
+      system_prompt?: unknown
+      temperature?: unknown
+    }
+
+    if (
+      read(KEYS.systemPrompt) == null &&
+      typeof data.system_prompt === 'string' &&
+      data.system_prompt.length > 0
+    ) {
+      write(KEYS.systemPrompt, data.system_prompt)
+      useSettings.setState({ systemPrompt: data.system_prompt })
+    }
+
+    if (
+      read(KEYS.temperature) == null &&
+      typeof data.temperature === 'number' &&
+      Number.isFinite(data.temperature) &&
+      data.temperature >= 0 &&
+      data.temperature <= 2
+    ) {
+      write(KEYS.temperature, String(data.temperature))
+      useSettings.setState({ temperature: data.temperature })
+    }
+  } catch {
+    // сервер недоступен — оставляем локальные дефолты
+  }
 }

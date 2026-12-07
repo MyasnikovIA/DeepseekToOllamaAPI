@@ -48,14 +48,12 @@ export const en = {
   mermaidLoading: 'Rendering diagram...',
   mermaidRenderFail: 'Mermaid rendering failed.',
   mermaidSwitchLabel: 'Toggle between Mermaid diagram and code',
-  // --- Новые ключи для HTML предпросмотра ---
   htmlPreview: 'Preview',
   htmlCode: 'Code',
   htmlPreviewTitle: 'HTML preview',
   jsExecTitle: 'JavaScript Execution',
   jsCode: 'Code',
   jsRunAgain: 'Run Again',
-  // -----------------------------------------
   toolSearchIntro: 'Searching for',
   messageSearching: 'Searching...',
   imageSearching: 'Searching by image...',
@@ -111,6 +109,14 @@ export const en = {
   avatarMenuSettingsDialogThemeSelectLightOption: 'Light',
   avatarMenuSettingsDialogThemeSelectDarkOption: 'Dark',
   avatarMenuSettingsDialogThemeSelectSystemOption: 'System',
+  // === NEW keys for system_prompt / temperature ===
+  settingsSystemPrompt: 'System prompt',
+  settingsSystemPromptDescription:
+    'System prompt used for all conversations. You can modify it as needed.',
+  settingsTemperature: 'Temperature',
+  settingsTemperatureDescription:
+    'Lower values make answers more deterministic, higher values more creative (0.0–2.0).',
+  // ==================================================
   apiKeyStart: 'Enter an API Key to get started',
   apiKeyEdit: 'Edit API Key',
   apiKeyPlaceholder: 'Enter API Key',
@@ -122,14 +128,10 @@ export const en = {
   apiOriginEdit: 'Edit API URL',
   apiOriginPlaceholder: 'e.g. https://api.deepseek.com',
   apiOriginInvalid: 'Invalid API URL. Enter a full http(s) address.',
-
-  // --- Новые ключи для TTS Origin ---
   ttsOriginLabel: 'TTS Service URL',
   ttsOriginEdit: 'Edit TTS Service URL',
   ttsOriginPlaceholder: 'e.g. http://localhost:8086',
   ttsOriginInvalid: 'Invalid TTS URL. Enter a full http(s) address.',
-  // -----------------------------------
-
   historyImport: 'Import chat history',
   historyImportConfirm: 'Import',
   historyImportConfirmTitle: 'Import chat history?',
@@ -177,8 +179,6 @@ export const en = {
   dragFileDesc: 'Up to {count} files, {size} MB each',
   voiceInput: 'Voice input',
   voiceInputTimer: 'Recording {seconds}s',
-  autoRead: 'Auto read',
-  deactivatedAutoReadTooltip: 'Automatically read response text',
   voiceInputStop: 'Stop recording and transcribe',
   voiceInputCancel: 'Transcribing. Click to cancel',
   voiceInputPermissionDenied:

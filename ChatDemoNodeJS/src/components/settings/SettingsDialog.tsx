@@ -21,6 +21,8 @@ import { useChatStore } from '../../services/chat/store.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
   isChineseBrowser,
+  saveSystemPrompt,
+  saveTemperature,
   setLocale,
   setLocation,
   setThemePreference,
@@ -38,19 +40,15 @@ import {
   ApiKeyField,
   ApiOriginConfirm,
   ApiOriginField,
-  TtsOriginConfirm,      // <-- НОВЫЙ ИМПОРТ
-  TtsOriginField,        // <-- НОВЫЙ ИМПОРТ
+  TtsOriginConfirm,
+  TtsOriginField,
   useApiKeyEditor,
   useApiOriginEditor,
-  useTtsOriginEditor,    // <-- НОВЫЙ ИМПОРТ
+  useTtsOriginEditor,
 } from './ApiKeyField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
-/**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、API 地址、导入、导出、删除）。
- * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
- */
 export const SettingsDialog = () => {
   const open = useSettingsDialog((state) => state.open)
   const historyImport = useHistoryImport()
@@ -73,12 +71,10 @@ const SettingsContent = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
-  // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
-  // 切换分组不丢失正在输入的 API Key 与 API 地址
   const apiKeyEditor = useApiKeyEditor()
   const apiOriginEditor = useApiOriginEditor()
-  const ttsOriginEditor = useTtsOriginEditor() // <-- НОВЫЙ РЕДАКТОР
+  const ttsOriginEditor = useTtsOriginEditor()
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
@@ -114,6 +110,8 @@ const SettingsContent = ({
         <div role="tabpanel" className={styles.content}>
           {section === 'general' ? (
             <>
+              <SystemPromptSetting />
+              <TemperatureSetting />
               <ThemeSetting />
               <LocaleSetting />
               <TtsVoiceSetting />
@@ -123,7 +121,7 @@ const SettingsContent = ({
             <>
               <ApiKeyField editor={apiKeyEditor} />
               <ApiOriginField editor={apiOriginEditor} />
-              <TtsOriginField editor={ttsOriginEditor} /> {/* <-- НОВОЕ ПОЛЕ В UI */}
+              <TtsOriginField editor={ttsOriginEditor} />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -143,7 +141,7 @@ const SettingsContent = ({
               />
               {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
               {isMobile ? <ApiOriginConfirm editor={apiOriginEditor} /> : null}
-              {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null} {/* <-- МОБИЛЬНАЯ КНОПКА */}
+              {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null}
             </>
           )}
         </div>
@@ -154,7 +152,59 @@ const SettingsContent = ({
   )
 }
 
-/** 删除确认保留在设置之上；失败可重试，成功只关闭确认弹窗。 */
+// ============================================================
+//  NEW: System prompt setting (multiline textarea)
+// ============================================================
+const SystemPromptSetting = () => {
+  const t = useTranslate()
+  const systemPrompt = useSettings((state) => state.systemPrompt)
+  return (
+    <div className={styles.cell}>
+      <div className={styles.systemPromptField}>
+        <div className={styles.label}>{t('settingsSystemPrompt')}</div>
+        <div className={styles.description}>{t('settingsSystemPromptDescription')}</div>
+        <textarea
+          className={styles.systemPromptTextarea}
+          aria-label={t('settingsSystemPrompt')}
+          value={systemPrompt}
+          onChange={(event) => saveSystemPrompt(event.target.value)}
+          rows={6}
+          spellCheck={false}
+        />
+      </div>
+    </div>
+  )
+}
+
+// ============================================================
+//  NEW: Temperature setting (range slider)
+// ============================================================
+const TemperatureSetting = () => {
+  const t = useTranslate()
+  const temperature = useSettings((state) => state.temperature)
+  return (
+    <div className={clsx(styles.cell, styles.row)}>
+      <div className={styles.text}>
+        <div className={styles.label}>{t('settingsTemperature')}</div>
+        <div className={styles.description}>{t('settingsTemperatureDescription')}</div>
+      </div>
+      <div className={styles.temperatureField}>
+        <input
+          type="range"
+          min="0"
+          max="2"
+          step="0.1"
+          className={styles.temperatureSlider}
+          aria-label={t('settingsTemperature')}
+          value={temperature}
+          onChange={(event) => saveTemperature(Number(event.target.value))}
+        />
+        <span className={styles.temperatureValue}>{temperature.toFixed(1)}</span>
+      </div>
+    </div>
+  )
+}
+
 const DeleteAllConfirm = ({
   historyDelete,
 }: {
@@ -313,7 +363,6 @@ const LocaleSetting = () => {
   )
 }
 
-/** 朗读音色：stella（海星，女声）/ tide（暗潮，男声） */
 const TtsVoiceSetting = () => {
   const t = useTranslate()
   const ttsVoice = useSettings((state) => state.ttsVoice)
@@ -336,7 +385,6 @@ const TtsVoiceSetting = () => {
   )
 }
 
-/** 覆盖导入的二次确认，叠在设置弹窗上 */
 const ImportConfirm = ({
   historyImport,
 }: {
@@ -382,10 +430,6 @@ const themeOptions: { value: ThemePreference; label: TranslationKey; icon: React
   },
 ]
 
-/**
- * 主题项：标题下方浅色 / 深色 / 跟随系统三个选块。
- * 与下方语言选项连续排列。
- */
 const ThemeSetting = () => {
   const t = useTranslate()
   const themePreference = useSettings((state) => state.themePreference)
@@ -415,10 +459,8 @@ const ThemeSetting = () => {
   )
 }
 
-/** `reason` 为失败原因的文案 key，展示时按当前语言翻译后填入 `message` 参数。 */
 type Status = (TranslationMessage & { error?: boolean; reason?: TranslationKey }) | null
 
-/** 导出失败附带原因：预期的错误用对应文案作原因，其他错误用错误信息。 */
 const errorStatus = (key: TranslationKey, error: unknown): Status => ({
   key,
   ...(error instanceof BackupError
@@ -458,7 +500,6 @@ const SettingCell = ({
   )
 }
 
-/** 选文件后先提示覆盖；确认后才检查文件并执行导入，任何错误都提示导入失败。 */
 const useHistoryImport = () => {
   const [file, setFile] = useState<File | null>(null)
   const [progress, setProgress] = useState<{ processed: number; total?: number } | null>(null)
@@ -501,7 +542,6 @@ const useHistoryImport = () => {
   }
 }
 
-/** 导入 = 覆盖：用选中文件替换本地全部会话与附件。 */
 const ImportHistory = ({
   historyImport,
   disabled,
@@ -579,7 +619,6 @@ const ImportHistory = ({
   )
 }
 
-/** 将全部会话及图片导出为 ZIP 文件并下载 */
 const ExportHistory = ({ disabled }: { disabled: boolean }) => {
   const t = useTranslate()
   const empty = useChatStore((state) => state.sessions.length === 0)

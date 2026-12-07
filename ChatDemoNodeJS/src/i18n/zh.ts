@@ -44,14 +44,12 @@ export const zh = {
   mermaidLoading: '图表生成中...',
   mermaidRenderFail: '渲染失败',
   mermaidSwitchLabel: 'Mermaid 图表与代码切换',
-  // --- Новые ключи для HTML предпросмотра ---
   htmlPreview: '预览',
   htmlCode: '代码',
   htmlPreviewTitle: 'HTML 预览',
   jsExecTitle: 'JavaScript 运行',
   jsCode: '代码',
   jsRunAgain: '重新运行',
-  // -----------------------------------------
   toolSearchIntro: '搜索',
   messageSearching: '搜索中...',
   imageSearching: '图像搜索中...',
@@ -106,6 +104,12 @@ export const zh = {
   avatarMenuSettingsDialogThemeSelectLightOption: '浅色',
   avatarMenuSettingsDialogThemeSelectDarkOption: '深色',
   avatarMenuSettingsDialogThemeSelectSystemOption: '跟随系统',
+  // === НОВЫЕ ключи для system_prompt / temperature ===
+  settingsSystemPrompt: '系统提示词',
+  settingsSystemPromptDescription: '用于所有对话的系统提示词，可以按需修改',
+  settingsTemperature: '温度（随机性）',
+  settingsTemperatureDescription: '值越低回答越稳定，越高越有创造性（0.0–2.0）',
+  // ====================================================
   apiKeyStart: '输入 API Key 开始使用',
   apiKeyEdit: '修改 API Key',
   apiKeyPlaceholder: '请输入 API Key',
@@ -117,14 +121,10 @@ export const zh = {
   apiOriginEdit: '修改 API 地址',
   apiOriginPlaceholder: '例如 https://api.deepseek.com',
   apiOriginInvalid: 'API 地址格式无效，请填写 http(s) 开头的完整地址',
-
-  // --- Новые ключи для TTS Origin ---
   ttsOriginLabel: '语音服务地址',
   ttsOriginEdit: '修改语音服务地址',
   ttsOriginPlaceholder: '例如 http://localhost:8086',
   ttsOriginInvalid: '语音服务地址格式无效，请填写 http(s) 开头的完整地址',
-  // -----------------------------------
-
   historyImport: '导入历史对话',
   historyImportConfirm: '确认导入',
   historyImportConfirmTitle: '确认导入历史对话？',
@@ -169,8 +169,6 @@ export const zh = {
   dragFileDesc: '最多 {count} 个，每个 {size}MB',
   voiceInput: '语音输入',
   voiceInputTimer: '录音中 {seconds}s',
-  autoRead: '自动朗读',
-  deactivatedAutoReadTooltip: '回答完成后自动朗读正文',
   voiceInputStop: '结束录音并转写',
   voiceInputCancel: '正在转写，点击取消',
   voiceInputPermissionDenied: '无法使用麦克风，请在浏览器设置中允许访问',

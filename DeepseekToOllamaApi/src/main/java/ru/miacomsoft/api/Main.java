@@ -91,6 +91,21 @@ public class Main {
         // 10. Активный endpoint + выбор модели
         RuntimeState.setActiveEndpointName(ApiEndpointRegistry.firstEndpointName());
 
+        // 11. HTTP-сервер
+        HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+
+        AnthropicRouter.register(server);
+        HermesRouter.register(server);
+
+        // Публичный эндпоинт конфигурации для клиента (system_prompt, temperature).
+        server.createContext("/api/config/public",
+                ru.miacomsoft.api.core.PublicConfigHandler::handle);
+
+        server.start();
+
+        Log.info(LogSubsystem.SERVER, "ready");
+
         List<String> installed = listInstalledModels();
         cachedModel = chooseModel(installed, cfg.model);
         RuntimeState.setActiveModel(cachedModel);

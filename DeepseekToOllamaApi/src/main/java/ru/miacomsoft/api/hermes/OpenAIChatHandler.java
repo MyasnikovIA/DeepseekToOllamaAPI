@@ -48,10 +48,16 @@ public final class OpenAIChatHandler {
             return;
         }
 
+        // === temperature: клиент может присылать в теле запроса; иначе — из config ===
+        double temperature = req.optDouble("temperature", AppConfig.current().temperature);
+        if (Double.isNaN(temperature) || temperature < 0.0 || temperature > 2.0) {
+            temperature = AppConfig.current().temperature;
+        }
+
         String lastUserText = getLastUserText(req);
         boolean visiblePath = lastUserText != null && CommandRouter.isVisibleExpander(lastUserText);
 
-        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД (model:list, db:list, ddl:, frm:, и т.д.) ===
+        // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД ===
         if (!visiblePath && lastUserText != null) {
             SseWriter.setOpenAIMode(true);
             try {
@@ -63,7 +69,7 @@ public final class OpenAIChatHandler {
             }
         }
 
-        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ (sql:, recall:, и т.д.) ===
+        // === 2. ПЕРЕХВАТ ТЕРМИНАЛЬНЫХ ЭКСПАНДЕРОВ ===
         if (!visiblePath && lastUserText != null) {
             ContextExpander exp = CommandRouter.findExpanderFor(lastUserText);
             if (exp != null && exp.isTerminal(lastUserText)) {
@@ -87,7 +93,7 @@ public final class OpenAIChatHandler {
                 } finally {
                     SseWriter.clearOpenAIMode();
                 }
-                return; // Завершаем, LLM не вызывается
+                return;
             }
         }
 
@@ -99,7 +105,7 @@ public final class OpenAIChatHandler {
         tools = MemoryTools.maybeInject(tools, "openai");
         boolean isToolMode = tools != null && tools.length() > 0;
 
-        // === 4. РАСШИРЕНИЕ КОНТЕКСТА (read:, readdir:, curl:) ===
+        // === 4. РАСШИРЕНИЕ КОНТЕКСТА ===
         if (!visiblePath && lastUserText != null) {
             try {
                 String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -158,6 +164,7 @@ public final class OpenAIChatHandler {
                 + ", tools=" + (tools == null ? 0 : tools.length())
                 + ", isToolMode=" + isToolMode
                 + ", think=" + think
+                + ", temperature=" + temperature
                 + ", model=" + model.endpointName() + "/" + model.resolved()
                 + ", endpointUrl=" + (model.endpoint() == null ? "?" : model.endpoint().url)
                 + ", visiblePath=" + visiblePath);
@@ -237,6 +244,7 @@ public final class OpenAIChatHandler {
                     model.resolved(),
                     displayModel,
                     think,
+                    temperature,
                     sse,
                     sse::isClosed,
                     visiblePath,
@@ -253,7 +261,6 @@ public final class OpenAIChatHandler {
         }
     }
 
-    /** Для терминальных экспандеров, где endpoint/модель ещё не разрешены. */
     private static String resolveDisplayModel(JSONObject req) {
         try {
             AnthropicModelResolver.ResolvedModel m = AnthropicModelResolver.resolve(req);
@@ -264,10 +271,6 @@ public final class OpenAIChatHandler {
             return "unknown";
         }
     }
-
-    // ============================================================
-    //  Вспомогательные методы
-    // ============================================================
 
     private static JSONArray sanitizeTools(JSONArray originalTools) {
         if (originalTools == null) return null;

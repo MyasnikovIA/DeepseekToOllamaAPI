@@ -36,7 +36,9 @@ public final class FetchOrchestrator {
                              boolean think, SseWriter sse,
                              BooleanSupplier isClosed, LlmDirectiveExtractor extractor) {
         return run(OllamaClient.resolveEndpoint(null), initialMessages, tools,
-                ollamaModel, displayModel, think, sse, isClosed, false, extractor);
+                ollamaModel, displayModel, think,
+                AppConfig.current().temperature,
+                sse, isClosed, false, extractor);
     }
 
     public static Result run(JSONArray initialMessages, JSONArray tools,
@@ -45,7 +47,19 @@ public final class FetchOrchestrator {
                              BooleanSupplier isClosed, boolean preStarted,
                              LlmDirectiveExtractor extractor) {
         return run(OllamaClient.resolveEndpoint(null), initialMessages, tools,
-                ollamaModel, displayModel, think, sse, isClosed, preStarted, extractor);
+                ollamaModel, displayModel, think,
+                AppConfig.current().temperature,
+                sse, isClosed, preStarted, extractor);
+    }
+
+    public static Result run(JSONArray initialMessages, JSONArray tools,
+                             String ollamaModel, String displayModel,
+                             boolean think, double temperature,
+                             SseWriter sse,
+                             BooleanSupplier isClosed, LlmDirectiveExtractor extractor) {
+        return run(OllamaClient.resolveEndpoint(null), initialMessages, tools,
+                ollamaModel, displayModel, think, temperature,
+                sse, isClosed, false, extractor);
     }
 
     public static Result run(ApiEndpointInfo endpoint,
@@ -54,9 +68,31 @@ public final class FetchOrchestrator {
                              boolean think, SseWriter sse,
                              BooleanSupplier isClosed, boolean preStarted,
                              LlmDirectiveExtractor extractor) {
+        return run(endpoint, initialMessages, tools, ollamaModel, displayModel,
+                think, AppConfig.current().temperature,
+                sse, isClosed, preStarted, extractor);
+    }
+
+    /**
+     * Основная перегрузка. temperature уже нормализована вызывающей стороной
+     * (из тела запроса клиента либо из AppConfig).
+     */
+    public static Result run(ApiEndpointInfo endpoint,
+                             JSONArray initialMessages, JSONArray tools,
+                             String ollamaModel, String displayModel,
+                             boolean think, double temperature,
+                             SseWriter sse,
+                             BooleanSupplier isClosed, boolean preStarted,
+                             LlmDirectiveExtractor extractor) {
         AppConfig cfg = AppConfig.current();
         boolean allowFetch = cfg.allowLlmFetch;
         int maxIter = cfg.maxFetchIterations;
+
+        // Нормализуем temperature на всякий случай (Ollama ждёт 0.0..2.0).
+        double effectiveTemp = temperature;
+        if (Double.isNaN(effectiveTemp) || effectiveTemp < 0.0 || effectiveTemp > 2.0) {
+            effectiveTemp = AppConfig.DEFAULT_TEMPERATURE;
+        }
 
         // Проверяем один раз за весь запрос: поддерживает ли модель thinking.
         boolean effectiveThink = think && OllamaClient.supportsThinking(endpoint, ollamaModel);
@@ -102,6 +138,7 @@ public final class FetchOrchestrator {
                 ollamaReq.put("messages", history);
                 ollamaReq.put("stream", true);
                 ollamaReq.put("think", effectiveThink);
+                ollamaReq.put("temperature", effectiveTemp);
                 if (tools != null && tools.length() > 0) {
                     ollamaReq.put("tools", tools);
                 }
@@ -175,7 +212,8 @@ public final class FetchOrchestrator {
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
                         + " [endpoint=" + (endpoint == null ? "<active>" : endpoint.name)
                         + ", model=" + ollamaModel
-                        + ", think=" + effectiveThink + "]"
+                        + ", think=" + effectiveThink
+                        + ", temperature=" + effectiveTemp + "]"
                         + ": answer=" + answer.length() + ", thinking=" + thinking.length()
                         + ", directives=" + directives.size());
 
