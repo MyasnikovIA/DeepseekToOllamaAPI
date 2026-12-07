@@ -21,22 +21,10 @@ import java.util.Locale;
 /**
  * Команда "model:" — управление активной моделью и API-endpoint'ами.
  *
- *   model:                                   — синоним model:list
- *   model:list                               — все модели со ВСЕХ endpoint'ов
- *   model:current                            — текущая пара endpoint/model
- *   model:endpoints                          — список сохранённых endpoint'ов
- *   model:add <name> <url> [api_key=<key>]   — добавить точку подключения
- *                                              (в память, если доступна)
- *   model:remove <name>                      — удалить точку подключения
- *   model:use <endpoint> <model>             — переключить endpoint + модель
- *   model:reset                              — сбросить endpoint на "local"
- *   model:<model>                            — выбрать модель на текущем endpoint
- *                                              (если модель есть только на одном
- *                                              endpoint'е — переключится и на него)
- *   model:<endpoint>/<model>                 — выбрать модель с явным endpoint'ом
- *
- * Все id моделей в `model:list` выводятся в формате "<endpoint>/<model>".
- * Пометка **(active)** ставится напротив выбранной в данный момент пары.
+ * Все переключения (use / <model> / <ep>/<model>) вызывают
+ * RuntimeState.setActiveModelPinned(...), то есть модель ФИКСИРУЕТСЯ:
+ * последующие чат-запросы используют её, даже если клиент присылает
+ * в теле другое имя модели. Снять фиксацию — `model:unpin` или `model:reset`.
  */
 public class ModelCommand implements Command {
 
@@ -72,9 +60,17 @@ public class ModelCommand implements Command {
                 text = buildEndpointsText();
             } else if (lower.equals("reset")) {
                 RuntimeState.clearActiveEndpoint();
-                text = "✅ Active endpoint reset to default ('"
+                RuntimeState.unpinModel();
+                text = "✅ Model unpinned. Active endpoint reset to default ('"
                         + RuntimeState.DEFAULT_ENDPOINT_NAME + "').\n"
-                        + "URL: `" + RuntimeState.getActiveEndpointUrl() + "`\n";
+                        + "URL: `" + RuntimeState.getActiveEndpointUrl() + "`\n"
+                        + "Client-sent model names will be honored again.\n";
+            } else if (lower.equals("unpin") || lower.equals("release")) {
+                RuntimeState.unpinModel();
+                text = "✅ Model UNPINNED.\n"
+                        + "Active pair remains `" + RuntimeState.getActiveEndpointName()
+                        + "/" + RuntimeState.getActiveModel() + "`.\n"
+                        + "Next request's client model name will be honored.\n";
             } else if (lower.startsWith("add ")) {
                 text = runAdd(args.substring(4).trim());
             } else if (lower.startsWith("remove ")) {
@@ -95,22 +91,23 @@ public class ModelCommand implements Command {
 
     @Override
     public String getName() {
-        return "model: <model> | model:list | model:use <ep> <model> | model:add/remove/endpoints";
+        return "model: <model> | model:list | model:use <ep> <model> | model:add/remove/endpoints | model:unpin";
     }
 
     @Override
     public String getDescription() {
         return "Switch active model/endpoint or manage saved API endpoints. "
-                + "`model:list` — все модели со всех endpoint'ов (id = \"<endpoint>/<model>\"). "
-                + "`model:use <ep> <model>` — явный выбор. "
-                + "`model:add <name> <url> [api_key=<key>]` — сохранить точку (в памяти). "
-                + "`model:remove <name>` — удалить. "
-                + "`model:endpoints` — список сохранённых точек. "
-                + "`model:reset` — вернуть endpoint на 'local'. "
-                + "`model:<model>` — выбрать модель; если имя уникально среди endpoint'ов, "
-                + "endpoint переключится автоматически. "
-                + "`model:<ep>/<model>` — явный endpoint+модель. "
-                + "Суффикс размера `(16.2 GB)` в имени игнорируется.";
+                + "**Any switch PINS the model** — subsequent chat requests use it "
+                + "even if the client sends a different model name. "
+                + "`model:list` — all models across all endpoints (id = \"<endpoint>/<model>\"). "
+                + "`model:use <ep> <model>` — explicit select (pins). "
+                + "`model:<model>` / `model:<ep>/<model>` — smart select (pins). "
+                + "`model:add <name> <url> [api_key=<key>]` — save endpoint (into memory). "
+                + "`model:remove <name>` — delete endpoint. "
+                + "`model:endpoints` — list saved endpoints. "
+                + "`model:unpin` — release the pin (keep active pair). "
+                + "`model:reset` — unpin + reset endpoint to 'local'. "
+                + "Size suffix `(16.2 GB)` is ignored.";
     }
 
     // ============================================================
@@ -120,7 +117,6 @@ public class ModelCommand implements Command {
     private String buildModelListText() {
         List<ApiEndpointInfo> endpoints = ApiEndpointRegistry.list();
 
-        // Активный псевдо-endpoint "local", если его нет в реестре:
         if (endpoints.isEmpty()) {
             endpoints = List.of(new ApiEndpointInfo(
                     RuntimeState.DEFAULT_ENDPOINT_NAME,
@@ -133,7 +129,11 @@ public class ModelCommand implements Command {
 
         StringBuilder sb = new StringBuilder();
         sb.append("**Current active:** `").append(activeEp).append("/")
-                .append(activeModel).append("`\n");
+                .append(activeModel).append("`");
+        if (RuntimeState.isModelPinned()) {
+            sb.append(" 🔒 *(pinned — client model name ignored; `model:unpin`/`model:reset` to release)*");
+        }
+        sb.append("\n");
         sb.append("**Endpoint URL:** `").append(RuntimeState.getActiveEndpointUrl()).append("`\n\n");
 
         sb.append("| Endpoint | Model | Size | Caps | |\n");
@@ -185,7 +185,8 @@ public class ModelCommand implements Command {
         }
 
         sb.append("\nSwitch: `model:use <endpoint> <model>` ")
-                .append("или `model:<model>` (если модель уникальна).\n");
+                .append("или `model:<model>` (если модель уникальна). ")
+                .append("Любая команда `model:...` фиксирует модель (pinned).\n");
         return sb.toString();
     }
 
@@ -216,6 +217,7 @@ public class ModelCommand implements Command {
         sb.append("- active model: `").append(model).append("`")
                 .append(RuntimeState.isEmbeddingMode() ? " *(embedding mode)*" : "")
                 .append("\n");
+        sb.append("- pinned: `").append(RuntimeState.isModelPinned()).append("`\n");
         return sb.toString();
     }
 
@@ -356,6 +358,10 @@ public class ModelCommand implements Command {
             if (!ok) {
                 return "❌ Failed to forget `" + name + "` from long-term memory.\n";
             }
+            if (name.equals(RuntimeState.getActiveEndpointName())) {
+                RuntimeState.clearActiveEndpoint();
+                RuntimeState.unpinModel();
+            }
             return "✅ Endpoint `" + name + "` removed from long-term memory.\n"
                     + "It will not be restored on restart.\n";
         }
@@ -364,8 +370,9 @@ public class ModelCommand implements Command {
 
         if (name.equals(RuntimeState.getActiveEndpointName())) {
             RuntimeState.clearActiveEndpoint();
+            RuntimeState.unpinModel();
             return "✅ Endpoint `" + name + "` removed (was active). "
-                    + "Active endpoint reset to default.\n";
+                    + "Active endpoint reset to default, model unpinned.\n";
         }
         return "✅ Endpoint `" + name + "` removed from in-memory registry"
                 + ("config".equals(ep.source)
@@ -419,16 +426,18 @@ public class ModelCommand implements Command {
 
         boolean forceEmb = model.toLowerCase(Locale.ROOT).contains("embed")
                 || model.toLowerCase(Locale.ROOT).contains("bert");
-        RuntimeState.setActiveModel(model, endpoint, forceEmb);
+        // === Ключевое изменение: PIN ===
+        RuntimeState.setActiveModelPinned(model, endpoint, forceEmb);
 
-        return "✅ Switched to `" + endpoint + "/" + model + "`"
+        return "✅ Switched to `" + endpoint + "/" + model + "` 🔒 pinned"
                 + (RuntimeState.isEmbeddingMode() ? " *(embedding mode)*" : "") + "\n"
                 + "- endpoint URL: `" + ep.url + "`\n"
-                + "- api_key: `" + ep.maskedApiKey() + "`\n";
+                + "- api_key: `" + ep.maskedApiKey() + "`\n"
+                + "\n*Client-sent model name will be IGNORED until `model:unpin` or `model:reset`.*\n";
     }
 
     // ============================================================
-    //  model:<model>  (умное переключение)
+    //  model:<model>
     // ============================================================
 
     private String runSelectModel(String raw) {
@@ -438,7 +447,6 @@ public class ModelCommand implements Command {
                     + "List: `model:list`.\n";
         }
 
-        // 1) Явный формат <endpoint>/<model>
         int slash = arg.indexOf('/');
         if (slash > 0 && slash < arg.length() - 1) {
             String candidateEp = arg.substring(0, slash).trim();
@@ -448,7 +456,6 @@ public class ModelCommand implements Command {
             }
         }
 
-        // 2) Текущий endpoint — если модель там есть
         String activeEp = RuntimeState.getActiveEndpointName();
         ApiEndpointInfo activeInfo = ApiEndpointRegistry.get(activeEp);
         if (activeInfo == null) {
@@ -456,12 +463,11 @@ public class ModelCommand implements Command {
                     RuntimeState.getActiveEndpointUrl(), "", "runtime");
         }
 
-        // Сканируем ВСЕ endpoint'ы
         List<ApiEndpointInfo> all = new ArrayList<>(ApiEndpointRegistry.list());
         boolean activeInList = all.stream().anyMatch(e -> e.name.equals(activeEp));
         if (!activeInList) all.add(0, activeInfo);
 
-        List<String> matches = new ArrayList<>(); // "<ep>\t<model>"
+        List<String> matches = new ArrayList<>();
 
         for (ApiEndpointInfo ep : all) {
             List<OllamaClient.ModelInfo> models;
@@ -489,7 +495,16 @@ public class ModelCommand implements Command {
             return runUse(parts[0] + " " + parts[1]);
         }
 
-        // Модель есть в нескольких endpoint'ах — просим уточнить
+        // Несколько endpoint'ов — предпочитаем активный, если модель на нём есть
+        String activeMatch = null;
+        for (String m : matches) {
+            if (m.startsWith(activeEp + "\t")) { activeMatch = m; break; }
+        }
+        if (activeMatch != null) {
+            String[] parts = activeMatch.split("\t", 2);
+            return runUse(parts[0] + " " + parts[1]);
+        }
+
         StringBuilder sb = new StringBuilder();
         sb.append("⚠️ Model `").append(arg)
                 .append("` is available on multiple endpoints.\n")

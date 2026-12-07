@@ -31,58 +31,39 @@ public final class FetchOrchestrator {
 
     private FetchOrchestrator() {}
 
-    /** Обратно-совместимый вариант: endpoint резолвится из RuntimeState. */
-    public static Result run(
-            JSONArray initialMessages,
-            JSONArray tools,
-            String ollamaModel,
-            String displayModel,
-            boolean think,
-            SseWriter sse,
-            BooleanSupplier isClosed,
-            LlmDirectiveExtractor extractor
-    ) {
-        return run(OllamaClient.resolveEndpoint(null),
-                initialMessages, tools, ollamaModel, displayModel, think,
-                sse, isClosed, false, extractor);
+    public static Result run(JSONArray initialMessages, JSONArray tools,
+                             String ollamaModel, String displayModel,
+                             boolean think, SseWriter sse,
+                             BooleanSupplier isClosed, LlmDirectiveExtractor extractor) {
+        return run(OllamaClient.resolveEndpoint(null), initialMessages, tools,
+                ollamaModel, displayModel, think, sse, isClosed, false, extractor);
     }
 
-    public static Result run(
-            JSONArray initialMessages,
-            JSONArray tools,
-            String ollamaModel,
-            String displayModel,
-            boolean think,
-            SseWriter sse,
-            BooleanSupplier isClosed,
-            boolean preStarted,
-            LlmDirectiveExtractor extractor
-    ) {
-        return run(OllamaClient.resolveEndpoint(null),
-                initialMessages, tools, ollamaModel, displayModel, think,
-                sse, isClosed, preStarted, extractor);
+    public static Result run(JSONArray initialMessages, JSONArray tools,
+                             String ollamaModel, String displayModel,
+                             boolean think, SseWriter sse,
+                             BooleanSupplier isClosed, boolean preStarted,
+                             LlmDirectiveExtractor extractor) {
+        return run(OllamaClient.resolveEndpoint(null), initialMessages, tools,
+                ollamaModel, displayModel, think, sse, isClosed, preStarted, extractor);
     }
 
-    /**
-     * Основная форма: явный endpoint + модель.
-     * Запрос к Ollama всегда идёт на `endpoint`, а не на «активный» из RuntimeState —
-     * это защищает от гонок при параллельных запросах с разными endpoint'ами.
-     */
-    public static Result run(
-            ApiEndpointInfo endpoint,
-            JSONArray initialMessages,
-            JSONArray tools,
-            String ollamaModel,
-            String displayModel,
-            boolean think,
-            SseWriter sse,
-            BooleanSupplier isClosed,
-            boolean preStarted,
-            LlmDirectiveExtractor extractor
-    ) {
+    public static Result run(ApiEndpointInfo endpoint,
+                             JSONArray initialMessages, JSONArray tools,
+                             String ollamaModel, String displayModel,
+                             boolean think, SseWriter sse,
+                             BooleanSupplier isClosed, boolean preStarted,
+                             LlmDirectiveExtractor extractor) {
         AppConfig cfg = AppConfig.current();
         boolean allowFetch = cfg.allowLlmFetch;
         int maxIter = cfg.maxFetchIterations;
+
+        // Проверяем один раз за весь запрос: поддерживает ли модель thinking.
+        boolean effectiveThink = think && OllamaClient.supportsThinking(endpoint, ollamaModel);
+        if (think && !effectiveThink) {
+            Log.info(LogSubsystem.MSG, "model " + ollamaModel
+                    + " does not declare thinking capability — disabling think for this request");
+        }
 
         long startToken = RuntimeState.getFetchCancelToken();
 
@@ -120,7 +101,7 @@ public final class FetchOrchestrator {
                 ollamaReq.put("model", ollamaModel);
                 ollamaReq.put("messages", history);
                 ollamaReq.put("stream", true);
-                ollamaReq.put("think", think);
+                ollamaReq.put("think", effectiveThink);
                 if (tools != null && tools.length() > 0) {
                     ollamaReq.put("tools", tools);
                 }
@@ -146,7 +127,6 @@ public final class FetchOrchestrator {
                                 if (msg != null) {
                                     String thinkingText = msg.optString("thinking", "");
                                     String content = msg.optString("content", "");
-
                                     if (!thinkingText.isEmpty()) {
                                         thinkingSb.append(thinkingText);
                                         sse.thinkingDelta(thinkingText);
@@ -155,7 +135,6 @@ public final class FetchOrchestrator {
                                         answerSb.append(content);
                                         sse.textDelta(content);
                                     }
-
                                     JSONArray tcArr = msg.optJSONArray("tool_calls");
                                     if (tcArr != null) {
                                         for (int i = 0; i < tcArr.length(); i++) {
@@ -194,7 +173,9 @@ public final class FetchOrchestrator {
                 String answer = answerSb.toString();
 
                 Log.info(LogSubsystem.MSG, "fetch iteration " + (iter + 1)
-                        + " [endpoint=" + (endpoint == null ? "<active>" : endpoint.name) + "]"
+                        + " [endpoint=" + (endpoint == null ? "<active>" : endpoint.name)
+                        + ", model=" + ollamaModel
+                        + ", think=" + effectiveThink + "]"
                         + ": answer=" + answer.length() + ", thinking=" + thinking.length()
                         + ", directives=" + directives.size());
 

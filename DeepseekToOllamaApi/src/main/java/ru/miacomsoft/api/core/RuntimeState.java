@@ -11,12 +11,19 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class RuntimeState {
 
-    /** Имя псевдо-endpoint'а, соответствующего cfg.ollama_url (историческое поведение). */
+    /** Имя псевдо-endpoint'а, соответствующего cfg.ollama_url. */
     public static final String DEFAULT_ENDPOINT_NAME = "local";
 
     private static volatile String activeModel = AppConfig.DEFAULT_MODEL;
-    /** Имя активного API-endpoint'а; null = использовать DEFAULT_ENDPOINT_NAME (cfg.ollamaUrl). */
     private static volatile String activeEndpointName = null;
+
+    /**
+     * true — активная модель установлена явной командой `model:...`.
+     * В этом режиме AnthropicModelResolver игнорирует имя модели,
+     * присланное клиентом в теле чат-запроса. Снимается `model:unpin`/`model:reset`.
+     */
+    private static volatile boolean activeModelPinned = false;
+
     private static volatile boolean embeddingMode = false;
     private static volatile String lastDbConnection = null;
     private static volatile String workspaceDirOverride = null;
@@ -30,25 +37,16 @@ public final class RuntimeState {
 
     public static String getActiveModel() { return activeModel; }
 
-    /**
-     * Имя активного endpoint'а: явно заданное, либо DEFAULT_ENDPOINT_NAME (cfg.ollamaUrl).
-     * Гарантированно возвращает не-null непустую строку.
-     */
     public static String getActiveEndpointName() {
         String n = activeEndpointName;
         if (n == null || n.isBlank()) return DEFAULT_ENDPOINT_NAME;
         return n;
     }
 
-    /**
-     * Базовый URL активного endpoint'а (или cfg.ollama_url, если активен "local"
-     * и в реестре нет переопределения "local").
-     */
     public static String getActiveEndpointUrl() {
         String name = getActiveEndpointName();
         ApiEndpointInfo ep = ApiEndpointRegistry.get(name);
         if (ep != null) return ep.url;
-        // Fallback — cfg.ollamaUrl (например, для псевдо-endpoint'а "local").
         return AppConfig.current().ollamaUrl;
     }
 
@@ -60,6 +58,13 @@ public final class RuntimeState {
 
     public static boolean isEmbeddingMode() { return embeddingMode; }
 
+    /** true, если модель зафиксирована командой `model:...`. */
+    public static boolean isModelPinned() { return activeModelPinned; }
+
+    // ============================================================
+    //  Установка активной модели
+    // ============================================================
+
     public static void setActiveModel(String model) {
         setActiveModel(model, null, false);
     }
@@ -69,8 +74,8 @@ public final class RuntimeState {
     }
 
     /**
-     * Устанавливает активную модель и (опционально) активный endpoint.
-     * Если endpoint == null — endpoint НЕ меняется.
+     * Базовая установка активной модели. НЕ меняет флаг «pinned».
+     * Если endpoint == null — endpoint не меняется.
      */
     public static void setActiveModel(String model, String endpoint, boolean forceEmbed) {
         if (model != null && !model.isBlank()) {
@@ -84,11 +89,33 @@ public final class RuntimeState {
             Log.info(LogSubsystem.RUNTIME, "Active model: " + activeModel
                     + " (endpoint=" + getActiveEndpointName()
                     + ", url=" + getActiveEndpointUrl()
+                    + ", pinned=" + activeModelPinned
                     + ", Embedding Mode: " + embeddingMode + ")");
         }
     }
 
-    /** Явное переключение активного endpoint'а без смены модели. */
+    /**
+     * Устанавливает активную модель И фиксирует её (pinned=true).
+     * Вызывается только из команды `model:...`. После этого resolver
+     * игнорирует имя модели, присланное клиентом, пока не будет
+     * вызвана `model:unpin` или `model:reset`.
+     */
+    public static void setActiveModelPinned(String model, String endpoint, boolean forceEmbed) {
+        setActiveModel(model, endpoint, forceEmbed);
+        activeModelPinned = true;
+        Log.info(LogSubsystem.RUNTIME, "Active model PINNED: "
+                + getActiveEndpointName() + "/" + activeModel
+                + " (client-sent model name will be ignored until model:reset)");
+    }
+
+    /** Снимает фиксацию. Активная модель/endpoint остаются как есть. */
+    public static void unpinModel() {
+        if (activeModelPinned) {
+            activeModelPinned = false;
+            Log.info(LogSubsystem.RUNTIME, "Model UNPINNED. Next request's client model will be honored.");
+        }
+    }
+
     public static void setActiveEndpointName(String endpoint) {
         if (endpoint == null || endpoint.isBlank()) return;
         activeEndpointName = endpoint;
@@ -111,10 +138,6 @@ public final class RuntimeState {
             Log.info(LogSubsystem.RUNTIME, "Working directory: " + workingDirectory);
         }
     }
-
-    // ============================================================
-    //  Workspace Directory (для создания файлов)
-    // ============================================================
 
     public static String getWorkspaceDir() {
         if (workspaceDirOverride != null) return workspaceDirOverride;

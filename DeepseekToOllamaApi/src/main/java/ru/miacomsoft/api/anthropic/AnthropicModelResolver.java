@@ -9,44 +9,22 @@ import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Locale;
 
 /**
  * Разрешение запрошенной клиентом модели в реально установленную модель
  * на конкретном endpoint'е.
  *
- * Правила:
- *   - <endpoint>/<model>       — если <endpoint> известен (в реестре),
- *                                 выбрать именно его;
- *   - <model>                  — поиск по ВСЕМ endpoint'ам;
- *                                 * если найден только на одном — переключиться на него;
- *                                 * если найден на активном — использовать активный;
- *                                 * если на нескольких и на активном нет — первый по реестру;
- *   - пустой "model"           — взять active;
- *   - <endpoint>/<model> где <endpoint> неизвестен — трактуем всю строку как имя модели
- *                                 (например "library/llama3.2");
- *   - размерный суффикс " (16.2 GB)" отрезается.
- *
- * При успехе обновляется RuntimeState.setActiveModel(model, endpoint, forceEmbed).
- * При неудаче — возвращается активный endpoint и его модель (как раньше).
+ * Особое поведение: если активная модель была зафиксирована командой
+ * `model:...` (RuntimeState.isModelPinned() == true), клиентское имя модели
+ * ИГНОРИРУЕТСЯ — используется pinned-пара. Снимается `model:unpin` /
+ * `model:reset`.
  */
 public final class AnthropicModelResolver {
 
-    private static final long MODEL_CACHE_TTL_MS = 5_000L;
-    private static volatile long modelCacheExpiresAt = 0L;
-    private static volatile List<OllamaClient.ModelInfo> modelCache = Collections.emptyList();
-
     private AnthropicModelResolver() {}
 
-    /**
-     * requestRaw — исходная строка запроса (для отображения);
-     * resolved — чистое имя модели;
-     * endpoint — endpoint, на котором модель будет использоваться.
-     */
     public record ResolvedModel(String requested, String resolved, ApiEndpointInfo endpoint) {
-        /** Обратно-совместимое: имя endpoint'а. */
         public String endpointName() {
             return endpoint == null ? RuntimeState.getActiveEndpointName() : endpoint.name;
         }
@@ -54,6 +32,22 @@ public final class AnthropicModelResolver {
 
     public static ResolvedModel resolve(JSONObject req) {
         String requestedRaw = req.optString("model", "").trim();
+
+        // === PIN-режим: клиентское имя модели игнорируем ===
+        if (RuntimeState.isModelPinned()) {
+            String activeEp = RuntimeState.getActiveEndpointName();
+            String activeModel = RuntimeState.getActiveModel();
+            ApiEndpointInfo ep = resolveActiveEndpoint(activeEp);
+
+            String requestedClean = requestedRaw.isEmpty() ? "" : stripSizeSuffix(requestedRaw);
+            if (!requestedClean.isEmpty() && !requestedClean.equals(activeModel)) {
+                Log.info(LogSubsystem.MSG, "model pinned to " + activeEp + "/" + activeModel
+                        + ", ignoring client-requested '" + requestedClean
+                        + "' (use `model:reset` or `model:unpin` to release)");
+            }
+            return new ResolvedModel(activeModel, activeModel, ep);
+        }
+
         String activeEp = RuntimeState.getActiveEndpointName();
         String activeModel = RuntimeState.getActiveModel();
 
@@ -70,7 +64,7 @@ public final class AnthropicModelResolver {
             String epName = split[0];
             String model = split[1];
             ApiEndpointInfo ep = ApiEndpointRegistry.get(epName);
-            List<OllamaClient.ModelInfo> installed = safeGetModels(epName);
+            var installed = safeGetModels(epName);
             if (hasModel(installed, model)) {
                 RuntimeState.setActiveModel(model, epName, isEmbeddingName(model));
                 Log.info(LogSubsystem.MSG, "model from request (explicit endpoint): "
@@ -90,25 +84,22 @@ public final class AnthropicModelResolver {
             return new ResolvedModel(requestedRaw, activeModel, active);
         }
 
-        // 2) Простое имя модели — поиск по всем endpoint'ам
-        List<String> matches = new ArrayList<>();  // "<ep>\t<model>"
-
-        // активный endpoint проверяем первым — если модель там есть, остаёмся на нём
-        List<ApiEndpointInfo> endpoints = new ArrayList<>();
+        // 2) Простое имя — поиск по всем endpoint'ам
+        ArrayList<String> matches = new ArrayList<>();
+        ArrayList<ApiEndpointInfo> endpoints = new ArrayList<>();
         endpoints.add(resolveActiveEndpoint(activeEp));
         for (ApiEndpointInfo ep : ApiEndpointRegistry.list()) {
             if (!ep.name.equals(activeEp)) endpoints.add(ep);
         }
 
         for (ApiEndpointInfo ep : endpoints) {
-            List<OllamaClient.ModelInfo> installed = safeGetModels(ep.name);
+            var installed = safeGetModels(ep.name);
             if (hasModel(installed, requestedClean)) {
                 matches.add(ep.name + "\t" + requestedClean);
             }
         }
 
         if (!matches.isEmpty()) {
-            // 2a) Точное совпадение — на активном endpoint'е?
             if (matches.get(0).startsWith(activeEp + "\t")) {
                 ApiEndpointInfo ep = resolveActiveEndpoint(activeEp);
                 RuntimeState.setActiveModel(requestedClean, activeEp, isEmbeddingName(requestedClean));
@@ -116,7 +107,6 @@ public final class AnthropicModelResolver {
                         + activeEp + "/" + requestedClean);
                 return new ResolvedModel(requestedRaw, requestedClean, ep);
             }
-            // 2b) Найден на другом endpoint'е — переключаемся
             String[] parts = matches.get(0).split("\t", 2);
             String epName = parts[0];
             ApiEndpointInfo ep = resolveActiveEndpoint(epName);
@@ -126,9 +116,9 @@ public final class AnthropicModelResolver {
             return new ResolvedModel(requestedRaw, requestedClean, ep);
         }
 
-        // 3) Fallback: ищем auto-alias на активном endpoint'е
+        // 3) Fallback: auto-alias на активном endpoint'е
         ApiEndpointInfo active = resolveActiveEndpoint(activeEp);
-        List<OllamaClient.ModelInfo> activeInstalled = safeGetModels(activeEp);
+        var activeInstalled = safeGetModels(activeEp);
         String alias = findAutoAlias(requestedClean, activeInstalled);
         if (alias != null) {
             RuntimeState.setActiveModel(alias, activeEp, isEmbeddingName(alias));
@@ -168,10 +158,6 @@ public final class AnthropicModelResolver {
         return l.contains("embed") || l.contains("bert");
     }
 
-    /**
-     * Пытается разобрать "<endpoint>/<model>", если первый сегмент — известный
-     * endpoint. Возвращает [endpointName, model] или null.
-     */
     private static String[] trySplitEndpoint(String raw) {
         int slash = raw.indexOf('/');
         if (slash <= 0 || slash >= raw.length() - 1) return null;
@@ -180,7 +166,7 @@ public final class AnthropicModelResolver {
         return new String[]{candidate, raw.substring(slash + 1).trim()};
     }
 
-    private static boolean hasModel(List<OllamaClient.ModelInfo> installed, String model) {
+    private static boolean hasModel(java.util.List<OllamaClient.ModelInfo> installed, String model) {
         for (OllamaClient.ModelInfo info : installed) {
             if (info.name.equals(model)) return true;
         }
@@ -192,24 +178,23 @@ public final class AnthropicModelResolver {
         return model.replaceAll("\\s*\\([\\d.]+\\s*[GMKT]B\\)$", "").trim();
     }
 
-    private static List<OllamaClient.ModelInfo> safeGetModels(String epName) {
+    private static java.util.List<OllamaClient.ModelInfo> safeGetModels(String epName) {
         ApiEndpointInfo ep = ApiEndpointRegistry.get(epName);
         if (ep == null) {
-            // псевдо-endpoint "local" → активный URL
             ep = new ApiEndpointInfo(epName, RuntimeState.getActiveEndpointUrl(), "", "runtime");
         }
         try {
             return OllamaClient.getModelsInfo(ep);
         } catch (Exception e) {
-            return List.of();
+            return java.util.List.of();
         }
     }
 
-    private static String findAutoAlias(String requested, List<OllamaClient.ModelInfo> installed) {
+    private static String findAutoAlias(String requested, java.util.List<OllamaClient.ModelInfo> installed) {
         if (installed.isEmpty()) return null;
         String lower = requested.toLowerCase(Locale.ROOT);
 
-        List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
+        java.util.List<OllamaClient.ModelInfo> chatModels = new ArrayList<>();
         for (OllamaClient.ModelInfo info : installed) {
             if (!info.isEmbedding) chatModels.add(info);
         }
@@ -221,7 +206,6 @@ public final class AnthropicModelResolver {
                 if (n.contains("coder") || n.contains("code")) return info.name;
             }
         }
-
         if (lower.contains("flash") || lower.contains("lite") || lower.contains("mini") || lower.contains("fast")) {
             OllamaClient.ModelInfo smallest = null;
             for (OllamaClient.ModelInfo info : chatModels) {
@@ -229,7 +213,6 @@ public final class AnthropicModelResolver {
             }
             if (smallest != null) return smallest.name;
         }
-
         if (lower.contains("pro") || lower.contains("max") || lower.contains("large") || lower.contains("heavy")) {
             OllamaClient.ModelInfo largest = null;
             for (OllamaClient.ModelInfo info : chatModels) {
@@ -237,14 +220,12 @@ public final class AnthropicModelResolver {
             }
             if (largest != null) return largest.name;
         }
-
         if (lower.contains("r1") || lower.contains("reason") || lower.contains("think")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("r1") || n.contains("reason")) return info.name;
             }
         }
-
         if (lower.contains("vl") || lower.contains("vision") || lower.contains("image")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
@@ -252,26 +233,12 @@ public final class AnthropicModelResolver {
                         || n.contains("llava") || n.contains("moondream")) return info.name;
             }
         }
-
         if (lower.contains("gpt") || lower.contains("oss")) {
             for (OllamaClient.ModelInfo info : chatModels) {
                 String n = info.name.toLowerCase(Locale.ROOT);
                 if (n.contains("gpt") || n.contains("oss")) return info.name;
             }
         }
-
         return null;
-    }
-
-    // (блок с кэшем оставлен только для обратной совместимости;
-    //  фактически используется safeGetModels через OllamaClient.getModelsInfo)
-    @SuppressWarnings("unused")
-    private static List<OllamaClient.ModelInfo> getCachedModels() {
-        long now = System.currentTimeMillis();
-        if (now >= modelCacheExpiresAt) {
-            modelCache = OllamaClient.getModelsInfo();
-            modelCacheExpiresAt = now + MODEL_CACHE_TTL_MS;
-        }
-        return modelCache;
     }
 }

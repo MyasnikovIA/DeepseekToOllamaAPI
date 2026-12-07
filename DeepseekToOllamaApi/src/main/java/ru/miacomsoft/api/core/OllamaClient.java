@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 public final class OllamaClient {
@@ -33,43 +35,31 @@ public final class OllamaClient {
     private static final Duration CHAT_TIMEOUT = Duration.ofSeconds(
             Integer.getInteger("ollama.readTimeoutSec", 600));
 
+    /** Кэш: "<endpointUrl>|<model>" → поддерживает ли модель "thinking". */
+    private static final Map<String, Boolean> THINKING_CACHE = new ConcurrentHashMap<>();
+
     private OllamaClient() {}
 
     // ============================================================
-    //  Определение целевого endpoint'а
+    //  Endpoint
     // ============================================================
 
-    /**
-     * Возвращает endpoint для запроса: явно переданный, либо активный из RuntimeState.
-     * Никогда не возвращает null: если в реестре нет записи с активным именем —
-     * синтезирует endpoint из cfg.ollamaUrl (псевдо-endpoint "local").
-     */
     public static ApiEndpointInfo resolveEndpoint(ApiEndpointInfo explicit) {
         if (explicit != null) return explicit;
-
         String name = RuntimeState.getActiveEndpointName();
         ApiEndpointInfo ep = ApiEndpointRegistry.get(name);
         if (ep != null) return ep;
-
-        // Fallback: активный endpoint отсутствует в реестре — используем cfg.ollamaUrl.
         return new ApiEndpointInfo(
                 name == null || name.isBlank() ? RuntimeState.DEFAULT_ENDPOINT_NAME : name,
-                AppConfig.current().ollamaUrl,
-                "",
-                "runtime");
+                AppConfig.current().ollamaUrl, "", "runtime");
     }
 
-    /** Обратно-совместимый вариант: активный endpoint. */
     public static ApiEndpointInfo resolveActiveEndpoint() {
         return resolveEndpoint(null);
     }
 
-    private static String base(ApiEndpointInfo ep) {
-        return resolveEndpoint(ep).url;
-    }
-
     // ============================================================
-    //  Модель
+    //  ModelInfo
     // ============================================================
 
     public static class ModelInfo {
@@ -77,10 +67,7 @@ public final class OllamaClient {
         public long sizeBytes;
         public String family;
         public boolean isEmbedding;
-
-        /** Имя endpoint'а, на котором найдена модель (для отображения в model:list). */
         public String endpointName;
-        /** Базовый URL endpoint'а (для отладки/логов). */
         public String endpointUrl;
     }
 
@@ -111,7 +98,7 @@ public final class OllamaClient {
     }
 
     // ============================================================
-    //  Список моделей с активного endpoint'а
+    //  Список моделей
     // ============================================================
 
     public static List<ModelInfo> getModelsInfo() {
@@ -157,11 +144,71 @@ public final class OllamaClient {
     }
 
     // ============================================================
+    //  /api/show — поддержка thinking
+    // ============================================================
+
+    /**
+     * Проверяет, объявляет ли модель capability "thinking" через /api/show.
+     * Результат кэшируется по (url, model). При ошибке — считаем "true"
+     * (чтобы не ломать функционал — лучше один лишний 400 и fallback,
+     * чем молча отключить thinking для модели, которая его поддерживает).
+     */
+    public static boolean supportsThinking(ApiEndpointInfo ep, String model) {
+        if (model == null || model.isBlank()) return false;
+        ApiEndpointInfo resolved = resolveEndpoint(ep);
+        String cacheKey = resolved.url + "|" + model;
+        Boolean cached = THINKING_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+
+        boolean supports = true; // по умолчанию считаем, что да
+        try {
+            JSONObject body = new JSONObject();
+            body.put("name", model);
+
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(resolved.url + "/api/show"))
+                    .timeout(TAGS_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+            applyAuth(b, resolved);
+
+            HttpResponse<String> resp = CLIENT.send(b.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+            if (resp.statusCode() / 100 == 2) {
+                JSONObject obj = new JSONObject(resp.body());
+                JSONArray caps = obj.optJSONArray("capabilities");
+                boolean found = false;
+                if (caps != null) {
+                    for (int i = 0; i < caps.length(); i++) {
+                        if ("thinking".equals(caps.optString(i))) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                supports = found;
+                Log.info(LogSubsystem.OLLAMA, "supportsThinking "
+                        + resolved.name + "/" + model + " → " + supports);
+            } else {
+                Log.warn(LogSubsystem.OLLAMA, "/api/show returned HTTP " + resp.statusCode()
+                        + " for " + resolved.name + "/" + model + " — assuming thinking supported");
+            }
+        } catch (Exception e) {
+            Log.warn(LogSubsystem.OLLAMA, "supportsThinking probe failed for "
+                    + resolved.name + "/" + model + ": " + e.getMessage()
+                    + " — assuming thinking supported");
+        }
+
+        THINKING_CACHE.put(cacheKey, supports);
+        return supports;
+    }
+
+    // ============================================================
     //  /api/embed(s)
     // ============================================================
 
     public static JSONArray embed(String model, String text) throws IOException, InterruptedException {
-        // embeddings всегда идут на активный endpoint (это локальная модель-эмбеддер)
         return embed(null, model, text);
     }
 
@@ -278,7 +325,6 @@ public final class OllamaClient {
     //  Helpers
     // ============================================================
 
-    /** Добавляет Authorization: Bearer, если endpoint требует ключ. */
     private static void applyAuth(HttpRequest.Builder b, ApiEndpointInfo ep) {
         if (ep != null && ep.apiKey != null && !ep.apiKey.isEmpty()) {
             b.header("Authorization", "Bearer " + ep.apiKey);
