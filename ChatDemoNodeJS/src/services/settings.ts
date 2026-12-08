@@ -7,11 +7,13 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：API Key、API 地址、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态、系统提示词、温度 */
+/** 本机设置，存 localStorage：API Key、API 地址、语音识别地址、语音合成地址、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态、系统提示词、温度 */
 type Settings = {
   apiKey: string | null
   apiOrigin: string
   ttsOrigin: string
+  /** Voice input (ASR) service URL */
+  asrOrigin: string
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -29,6 +31,7 @@ const KEYS = {
   apiKey: 'chat-demo:api-key',
   apiOrigin: 'chat-demo:api-origin',
   ttsOrigin: 'chat-demo:tts-origin',
+  asrOrigin: 'chat-demo:asr-origin',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -41,7 +44,6 @@ const KEYS = {
   temperature: 'chat-demo:temperature',
 } as const
 
-/** Значение по умолчанию, если localStorage пуст и сервер недоступен. */
 export const DEFAULT_SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 export const DEFAULT_TEMPERATURE = 0.7
 
@@ -91,7 +93,6 @@ export const normalizeApiOrigin = (value: unknown): string | null => {
   }
 }
 
-/** 位置选择模式跟随浏览器语言，与应用内选择的界面语言无关。 */
 export const isChineseBrowser = (): boolean =>
   (typeof navigator === 'undefined' ? 'zh' : navigator.language).toLowerCase().startsWith('zh')
 
@@ -102,6 +103,16 @@ const initialApiOrigin = (): string =>
 
 const initialTtsOrigin = (): string => {
   const saved = read(KEYS.ttsOrigin)
+  if (saved) {
+    const normalized = normalizeApiOrigin(saved)
+    if (normalized) return normalized
+  }
+  return initialApiOrigin()
+}
+
+/** ASR по умолчанию идёт на тот же адрес, что и основной API. */
+const initialAsrOrigin = (): string => {
+  const saved = read(KEYS.asrOrigin)
   if (saved) {
     const normalized = normalizeApiOrigin(saved)
     if (normalized) return normalized
@@ -133,16 +144,13 @@ const initialLocation = (): UserLocation | null => {
   }
 }
 
-/** 未保存过时跟随系统 */
 const initialThemePreference = (): ThemePreference => {
   const saved = read(KEYS.themePreference)
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
-/** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
-/** 首次加载时用该值；真正的默认值由 fetchPublicConfig 从服务端拉取并写入。 */
 const initialSystemPrompt = (): string => read(KEYS.systemPrompt) ?? DEFAULT_SYSTEM_PROMPT
 
 const initialTemperature = (): number => {
@@ -157,6 +165,7 @@ export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey) || 'local-dev',
   apiOrigin: initialApiOrigin(),
   ttsOrigin: initialTtsOrigin(),
+  asrOrigin: initialAsrOrigin(),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -195,7 +204,6 @@ export const setApiKey = (apiKey: string | null) => {
   useSettings.setState({ apiKey })
 }
 
-/** 保存 API 地址；返回 false 表示地址无效。 */
 export const setApiOrigin = (value: string): boolean => {
   const apiOrigin = normalizeApiOrigin(value)
   if (!apiOrigin) {
@@ -213,6 +221,17 @@ export const setTtsOrigin = (value: string): boolean => {
   }
   write(KEYS.ttsOrigin, ttsOrigin)
   useSettings.setState({ ttsOrigin })
+  return true
+}
+
+/** Сохранить адрес сервиса распознавания речи (ASR). */
+export const setAsrOrigin = (value: string): boolean => {
+  const asrOrigin = normalizeApiOrigin(value)
+  if (!asrOrigin) {
+    return false
+  }
+  write(KEYS.asrOrigin, asrOrigin)
+  useSettings.setState({ asrOrigin })
   return true
 }
 
@@ -236,13 +255,11 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
   useSettings.setState({ siderCollapsed })
 }
 
-/** Сохранить системный промпт (пользовательский). */
 export const saveSystemPrompt = (systemPrompt: string) => {
   write(KEYS.systemPrompt, systemPrompt)
   useSettings.setState({ systemPrompt })
 }
 
-/** Сохранить температуру (0.0 – 2.0). */
 export const saveTemperature = (temperature: number) => {
   const normalized =
     Number.isFinite(temperature) && temperature >= 0 && temperature <= 2
@@ -252,11 +269,6 @@ export const saveTemperature = (temperature: number) => {
   useSettings.setState({ temperature: normalized })
 }
 
-/**
- * Загрузить дефолты с сервера (system_prompt, temperature) и применить их
- * ТОЛЬКО если пользователь ещё не сохранял эти поля в localStorage.
- * Сетевые ошибки игнорируются: клиент продолжит со значениями по умолчанию.
- */
 export const fetchPublicConfig = async (): Promise<void> => {
   const { apiOrigin, apiKey } = useSettings.getState()
   try {

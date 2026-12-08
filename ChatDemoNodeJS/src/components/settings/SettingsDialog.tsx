@@ -40,10 +40,13 @@ import {
   ApiKeyField,
   ApiOriginConfirm,
   ApiOriginField,
+  AsrOriginConfirm,
+  AsrOriginField,
   TtsOriginConfirm,
   TtsOriginField,
   useApiKeyEditor,
   useApiOriginEditor,
+  useAsrOriginEditor,
   useTtsOriginEditor,
 } from './ApiKeyField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
@@ -75,6 +78,7 @@ const SettingsContent = ({
   const apiKeyEditor = useApiKeyEditor()
   const apiOriginEditor = useApiOriginEditor()
   const ttsOriginEditor = useTtsOriginEditor()
+  const asrOriginEditor = useAsrOriginEditor()
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
@@ -121,6 +125,7 @@ const SettingsContent = ({
             <>
               <ApiKeyField editor={apiKeyEditor} />
               <ApiOriginField editor={apiOriginEditor} />
+              <AsrOriginField editor={asrOriginEditor} />
               <TtsOriginField editor={ttsOriginEditor} />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
@@ -141,6 +146,7 @@ const SettingsContent = ({
               />
               {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
               {isMobile ? <ApiOriginConfirm editor={apiOriginEditor} /> : null}
+              {isMobile ? <AsrOriginConfirm editor={asrOriginEditor} /> : null}
               {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null}
             </>
           )}
@@ -153,7 +159,7 @@ const SettingsContent = ({
 }
 
 // ============================================================
-//  NEW: System prompt setting (multiline textarea)
+//  System prompt setting (multiline textarea)
 // ============================================================
 const SystemPromptSetting = () => {
   const t = useTranslate()
@@ -177,7 +183,7 @@ const SystemPromptSetting = () => {
 }
 
 // ============================================================
-//  NEW: Temperature setting (range slider)
+//  Temperature setting (range slider)
 // ============================================================
 const TemperatureSetting = () => {
   const t = useTranslate()

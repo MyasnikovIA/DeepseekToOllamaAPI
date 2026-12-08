@@ -115,13 +115,13 @@ public class Main {
         System.out.println();
 
         // 11. HTTP-сервер
-        HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
-        server.setExecutor(Executors.newCachedThreadPool());
+       // HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
+       // server.setExecutor(Executors.newCachedThreadPool());
 
-        AnthropicRouter.register(server);
-        HermesRouter.register(server);
+       // AnthropicRouter.register(server);
+       // HermesRouter.register(server);
 
-        server.start();
+       // server.start();
 
         Log.info(LogSubsystem.SERVER, "ready");
     }

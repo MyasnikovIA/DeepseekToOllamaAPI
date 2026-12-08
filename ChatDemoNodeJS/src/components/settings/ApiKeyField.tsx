@@ -3,6 +3,7 @@ import { IconEditOutline16 } from '../base/icons.js'
 import {
   normalizeApiOrigin,
   setApiOrigin,
+  setAsrOrigin,
   setTtsOrigin,
   useSettings,
 } from '../../services/settings.js'
@@ -49,7 +50,6 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
               placeholder={t('apiKeyPlaceholder')}
               autoComplete="off"
               spellCheck={false}
-              // 移动端打开设置时不弹键盘，点编辑后才聚焦
               autoFocus={!isMobile || editing}
               value={form.value}
               onChange={(event) => form.setValue(event.target.value)}
@@ -59,7 +59,6 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
                 }
               }}
               onBlur={() => {
-                // 修改时没输入就离开，回到已保存的状态
                 if (apiKey && !form.value.trim()) {
                   setEditing(false)
                 }
@@ -72,7 +71,6 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
                   type="button"
                   className={styles.confirm}
                   disabled={form.verifying}
-                  // 保持输入框焦点
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => void form.submit()}
                 >
@@ -88,7 +86,6 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
   )
 }
 
-/** 移动端：输入 API Key 时在选项下方显示整行「确定」 */
 export const ApiKeyConfirm = ({ editor: { showInput, form } }: { editor: ApiKeyEditor }) => {
   const t = useTranslate()
   return showInput && form.value.trim() ? (
@@ -108,7 +105,6 @@ export const ApiKeyConfirm = ({ editor: { showInput, form } }: { editor: ApiKeyE
 // API 地址（apiOrigin）
 // ---------------------------------------------------------------------------
 
-/** 表单：输入 → 校验格式 → 保存；校验失败不写 localStorage。 */
 const useApiOriginForm = () => {
   const t = useTranslate()
   const saved = useSettings((state) => state.apiOrigin)
@@ -142,7 +138,6 @@ export const useApiOriginEditor = () => {
 
 type ApiOriginEditor = ReturnType<typeof useApiOriginEditor>
 
-/** API 地址：默认隐藏，点编辑按钮显示输入框；已保存时用纯文本展示。 */
 export const ApiOriginField = ({ editor }: { editor: ApiOriginEditor }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
@@ -191,7 +186,6 @@ export const ApiOriginField = ({ editor }: { editor: ApiOriginEditor }) => {
                 }
               }}
               onBlur={() => {
-                // 未修改直接离开：回到已保存状态
                 if (form.value.trim() === saved) {
                   setEditing(false)
                 }
@@ -218,7 +212,6 @@ export const ApiOriginField = ({ editor }: { editor: ApiOriginEditor }) => {
   )
 }
 
-/** 移动端：编辑 API 地址时在选项下方显示整行「确定」。 */
 export const ApiOriginConfirm = ({ editor }: { editor: ApiOriginEditor }) => {
   const t = useTranslate()
   const { form, editing, setEditing } = editor
@@ -245,7 +238,6 @@ export const ApiOriginConfirm = ({ editor }: { editor: ApiOriginEditor }) => {
 // TTS 语音服务地址（ttsOrigin）
 // ---------------------------------------------------------------------------
 
-/** 表单：输入 → 校验格式 → 保存；校验失败不写 localStorage。 */
 const useTtsOriginForm = () => {
   const t = useTranslate()
   const saved = useSettings((state) => state.ttsOrigin)
@@ -279,7 +271,6 @@ export const useTtsOriginEditor = () => {
 
 type TtsOriginEditor = ReturnType<typeof useTtsOriginEditor>
 
-/** TTS 语音服务地址：默认隐藏，点编辑按钮显示输入框；已保存时用纯文本展示。 */
 export const TtsOriginField = ({ editor }: { editor: TtsOriginEditor }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
@@ -328,7 +319,6 @@ export const TtsOriginField = ({ editor }: { editor: TtsOriginEditor }) => {
                 }
               }}
               onBlur={() => {
-                // 未修改直接离开：回到已保存状态
                 if (form.value.trim() === saved) {
                   setEditing(false)
                 }
@@ -355,8 +345,142 @@ export const TtsOriginField = ({ editor }: { editor: TtsOriginEditor }) => {
   )
 }
 
-/** 移动端：编辑 TTS 地址时在选项下方显示整行「确定」。 */
 export const TtsOriginConfirm = ({ editor }: { editor: TtsOriginEditor }) => {
+  const t = useTranslate()
+  const { form, editing, setEditing } = editor
+  if (!editing || !form.value.trim()) {
+    return null
+  }
+  return (
+    <button
+      type="button"
+      className={styles.mobileConfirm}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        if (form.submit(() => setEditing(false))) {
+          return
+        }
+      }}
+    >
+      {t('confirm')}
+    </button>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// ASR 语音识别服务地址（asrOrigin）— используется "Voice input"
+// ---------------------------------------------------------------------------
+
+const useAsrOriginForm = () => {
+  const t = useTranslate()
+  const saved = useSettings((state) => state.asrOrigin)
+  const [value, setValue] = useState(saved)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = (onSaved?: () => void) => {
+    const trimmed = value.trim()
+    if (!trimmed) {
+      setError(t('asrOriginInvalid'))
+      return false
+    }
+    if (!setAsrOrigin(trimmed)) {
+      setError(t('asrOriginInvalid'))
+      return false
+    }
+    setError(null)
+    onSaved?.()
+    return true
+  }
+
+  return { value, setValue, error, submit, saved }
+}
+
+export const useAsrOriginEditor = () => {
+  const [editing, setEditing] = useState(false)
+  const form = useAsrOriginForm()
+  const saved = useSettings((state) => state.asrOrigin)
+  return { form, saved, editing, setEditing, showInput: editing }
+}
+
+type AsrOriginEditor = ReturnType<typeof useAsrOriginEditor>
+
+/** ASR 语音识别服务地址：默认隐藏，点编辑按钮显示输入框；已保存时用纯文本展示。 */
+export const AsrOriginField = ({ editor }: { editor: AsrOriginEditor }) => {
+  const t = useTranslate()
+  const isMobile = useIsMobile()
+  const { form, saved, editing, setEditing, showInput } = editor
+
+  const finish = () => {
+    if (form.submit(() => setEditing(false))) {
+      return
+    }
+  }
+
+  return (
+    <div className={styles.cell}>
+      <div className={styles.apiKey}>
+        <div className={styles.label}>{t('asrOriginLabel')}</div>
+        {!editing ? (
+          <div className={styles.apiKeySaved}>
+            <span className={styles.apiOriginValue} title={saved}>
+              {saved}
+            </span>
+            <IconButton
+              tone="primary"
+              icon={<IconEditOutline16 />}
+              tooltip={t('asrOriginEdit')}
+              onClick={() => {
+                form.setValue(saved)
+                setEditing(true)
+              }}
+            />
+          </div>
+        ) : (
+          <div className={styles.apiKeyInput}>
+            <input
+              type="url"
+              placeholder={t('asrOriginPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus={!isMobile}
+              value={form.value}
+              onChange={(event) => form.setValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  finish()
+                } else if (event.key === 'Escape') {
+                  setEditing(false)
+                }
+              }}
+              onBlur={() => {
+                if (form.value.trim() === saved) {
+                  setEditing(false)
+                }
+              }}
+            />
+            {!isMobile && form.value.trim() ? (
+              <>
+                <span className={styles.divider} />
+                <button
+                  type="button"
+                  className={styles.confirm}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={finish}
+                >
+                  {t('confirm')}
+                </button>
+              </>
+            ) : null}
+          </div>
+        )}
+        {showInput && form.error ? <div className={styles.error}>{form.error}</div> : null}
+      </div>
+    </div>
+  )
+}
+
+/** 移动端：编辑 ASR 地址时在选项下方显示整行「确定」。 */
+export const AsrOriginConfirm = ({ editor }: { editor: AsrOriginEditor }) => {
   const t = useTranslate()
   const { form, editing, setEditing } = editor
   if (!editing || !form.value.trim()) {

@@ -3,8 +3,9 @@ import { useSettings } from '../settings.js'
 
 /**
  * 语音接口：
- * - ASR：POST /v1/tools/asr，multipart 上传 WAV / Ogg Opus，一次返回全文
- * - TTS：POST /v1/tools/tts，返回音频字节流（产出首帧后即返回 200）
+ * - ASR：POST {asrOrigin}/v1/tools/asr，multipart 上传 WAV / Ogg Opus，一次返回全文
+ *   (asrOrigin настраивается отдельно, по умолчанию — apiOrigin)
+ * - TTS：POST {ttsOrigin}/v1/tools/tts，返回音频字节流（产出首帧后即返回 200）
  * 鉴权都用 Authorization: Bearer。地址每次请求时从设置读取。
  */
 export type TtsVoice = 'stella' | 'tide'
@@ -18,12 +19,14 @@ export const transcribe = async (
   audio: Blob,
   signal?: AbortSignal
 ): Promise<string> => {
-  // ASR по-прежнему использует основной API (если он там есть)
-  const apiOrigin = useSettings.getState().apiOrigin
+  // ASR 使用独立设置（asrOrigin），默认等于 apiOrigin.
+  const settings = useSettings.getState()
+  const asrOrigin = settings.asrOrigin || settings.apiOrigin
+
   const form = new FormData()
   form.append('file', audio, 'recording.wav')
 
-  const response = await request(`${apiOrigin}/v1/tools/asr`, {
+  const response = await request(`${asrOrigin}/v1/tools/asr`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
@@ -57,28 +60,23 @@ export const synthesize = async (
   voice: TtsVoice,
   signal: AbortSignal
 ): Promise<ReadableStream<Uint8Array>> => {
-  // Берем адрес TTS из настроек, если не задан — падаем на основной API
   const settings = useSettings.getState()
   const ttsOrigin = settings.ttsOrigin || settings.apiOrigin
-
-  // Формируем URL к нашему Java-серверу (Проект 3)
   const url = `${ttsOrigin}/v1/tools/tts`
 
   let response: Response
   try {
-    // Используем нативный fetch, так как модуль request в client.ts жестко привязан к getApiOrigin()
     response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        // Отправляем ключ, если он есть (для нашего Java-сервера он не обязателен, но не помешает)
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({
         text,
         voice_id: voice,
         format: 'pcm',
-        filter_markdown: true
+        filter_markdown: true,
       }),
       signal,
     })
@@ -91,12 +89,11 @@ export const synthesize = async (
     const errText = await response.text().catch(() => '')
     let message = errText
     try {
-      // Пытаемся распарсить ошибку в формате нашего Java-сервера (Проект 3)
       const parsed = JSON.parse(errText)
       if (parsed.message) message = parsed.message
       else if (parsed.error?.message) message = parsed.error.message
     } catch {
-      // Если не JSON, оставляем как есть
+      // ignore
     }
     throw new ApiError('http', message || 'TTS generation failed', response.status)
   }
