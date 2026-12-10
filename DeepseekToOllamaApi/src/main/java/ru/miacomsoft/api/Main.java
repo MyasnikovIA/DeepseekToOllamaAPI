@@ -1,5 +1,6 @@
 package ru.miacomsoft.api;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -16,6 +17,7 @@ import ru.miacomsoft.api.utils.AppConfig;
 import ru.miacomsoft.api.utils.Log;
 import ru.miacomsoft.api.utils.LogSubsystem;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -99,8 +101,11 @@ public class Main {
         HermesRouter.register(server);
 
         // Публичный эндпоинт конфигурации для клиента (system_prompt, temperature).
-        server.createContext("/api/config/public",
-                ru.miacomsoft.api.core.PublicConfigHandler::handle);
+        server.createContext("/api/config/public", ru.miacomsoft.api.core.PublicConfigHandler::handle);
+
+        // Умный диспетчер для списков моделей (разрешает конфликт путей /v1/models)
+        server.createContext("/v1/models", Main::handleModels);
+        server.createContext("/models", Main::handleModels);
 
         server.start();
 
@@ -114,16 +119,24 @@ public class Main {
         Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
         System.out.println();
 
-        // 11. HTTP-сервер
-       // HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
-       // server.setExecutor(Executors.newCachedThreadPool());
-
-       // AnthropicRouter.register(server);
-       // HermesRouter.register(server);
-
-       // server.start();
-
         Log.info(LogSubsystem.SERVER, "ready");
+    }
+
+    /**
+     * Умный диспетчер путей /v1/models и /models.
+     * Определяет, какой клиент прислал запрос (Anthropic или OpenAI),
+     * по наличию специфичных заголовков, и вызывает нужный обработчик.
+     */
+    private static void handleModels(HttpExchange ex) throws IOException {
+        // Клиенты Anthropic (включая Qwen) передают x-api-key или anthropic-version
+        String anthropicVersion = ex.getRequestHeaders().getFirst("anthropic-version");
+        String xApiKey = ex.getRequestHeaders().getFirst("x-api-key");
+
+        if (anthropicVersion != null || xApiKey != null) {
+            ru.miacomsoft.api.anthropic.AnthropicModelListHandler.handle(ex);
+        } else {
+            ru.miacomsoft.api.hermes.OpenAIModelsHandler.handle(ex);
+        }
     }
 
     private static String chooseModel(List<String> installed, String preferred) {

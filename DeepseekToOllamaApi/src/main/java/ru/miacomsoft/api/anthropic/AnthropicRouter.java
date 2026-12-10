@@ -4,19 +4,19 @@ import com.sun.net.httpserver.HttpServer;
 
 /**
  * Регистрация эндпоинтов Anthropic API.
- *
- * Отдельный роутер от Hermes (OpenAI-совместимого) — чтобы каждый протокол
- * можно было развивать независимо.
  */
 public final class AnthropicRouter {
 
     private AnthropicRouter() {}
 
     public static void register(HttpServer server) {
-        // Список моделей в Anthropic-формате (data, has_more, first_id, last_id).
-        server.createContext("/anthropic/v1/models", AnthropicModelListHandler::handle);
+        // === СТАНДАРТНЫЕ ПУТИ ANTHROPIC API ===
+        // Внимание: /v1/models обрабатывается в Main.java (там общий диспетчер)
+        server.createContext("/v1/files",    AnthropicFilesHandler::handle);
+        server.createContext("/v1/messages", AnthropicMessagesHandler::handle);
 
-        // Anthropic API: файлы и сообщения.
+        // === ПУТИ С ПРЕФИКСОМ /anthropic ===
+        server.createContext("/anthropic/v1/models", AnthropicModelListHandler::handle);
         server.createContext("/anthropic/v1/files",    AnthropicFilesHandler::handle);
         server.createContext("/anthropic/v1/messages", AnthropicMessagesHandler::handle);
     }
