@@ -21,7 +21,7 @@ import {
   setDraftText,
   useDrafts,
 } from '../../services/chat/drafts.js'
-import { stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js' // <-- ДОБАВЛЕН ИМПОРТ
+import { stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
@@ -33,9 +33,9 @@ import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
+import { AudioDeviceSelect } from '../settings/AudioDeviceSelect.js' // <-- ДОБАВЛЕН ИМПОРТ
 import styles from './ChatInput.module.css'
 
-/** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId} />
 })
@@ -55,7 +55,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const search = useSettings((state) => state.search)
   const autoRead = useSettings((state) => state.autoRead)
 
-  // === НОВЫЙ БЛОК: Отслеживаем статус озвучивания ===
   const readAloudStatus = useReadAloud((state) => state.status)
   const isPlayingAudio = readAloudStatus === 'playing' || readAloudStatus === 'loading'
 
@@ -198,7 +197,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </div>
         </div>
         <div className={styles.functionRow}>
-          {/* 深度思考 / 智能搜索 / 自动朗读 开关 */}
           <div ref={togglesRef} className={styles.toggles}>
             <Tooltip content={t('deactivatedThinkTooltip')}>
               <button
@@ -237,7 +235,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               </button>
             </Tooltip>
 
-            {/* === НОВАЯ КНОПКА: Остановка озвучивания === */}
             {isPlayingAudio ? (
                 <Tooltip content={t('stopReadAloud') || 'Остановить озвучивание'}>
                   <button
@@ -252,10 +249,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
                   </button>
                 </Tooltip>
             ) : null}
-            {/* ================================================== */}
 
           </div>
           <div className={styles.right}>
+
+            {/* === НОВЫЙ КОМПОНЕНТ: Выбор микрофона прямо в чате === */}
+            <AudioDeviceSelect className={styles.micSelect} />
+            {/* ================================================== */}
+
             <VoiceButton
                 status={voice.status}
                 disabled={!voice.available}

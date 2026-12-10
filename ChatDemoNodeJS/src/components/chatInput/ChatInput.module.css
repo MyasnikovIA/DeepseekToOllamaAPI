@@ -330,3 +330,31 @@
     cursor: not-allowed;
   }
 }
+
+/* Добавьте этот блок в конец файла ChatInput.module.css */
+.micSelect {
+  min-width: 34px !important;
+  width: 34px !important;
+  height: 34px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+}
+
+.micSelect:hover {
+  background: var(--dsw-alias-interactive-bg-hover) !important;
+}
+
+/* Скрываем текст внутри кнопки, оставляем только стрелочку */
+.micSelect > span:first-child {
+  display: none;
+}
+
+/* Центрируем стрелочку */
+.micSelect > span:last-child {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) !important;
+  right: auto !important;
+}
