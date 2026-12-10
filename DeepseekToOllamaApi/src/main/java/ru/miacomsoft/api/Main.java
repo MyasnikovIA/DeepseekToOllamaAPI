@@ -111,6 +111,9 @@ public class Main {
         server.createContext("/api/tts/wav", TtsHandler::handleWav);
         server.createContext("/api/tts/stop", TtsHandler::handleStop);
 
+        // Новый эндпоинт для ChatDemoNodeJS
+        server.createContext("/v1/tools/tts", TtsHandler::handleV1ToolsTts);
+
         // Умный диспетчер для списков моделей (разрешает конфликт путей /v1/models)
         server.createContext("/v1/models", Main::handleModels);
         server.createContext("/models", Main::handleModels);

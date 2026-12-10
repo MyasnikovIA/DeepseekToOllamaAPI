@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.Map;
 
 public final class TtsHandler {
 
@@ -20,6 +19,10 @@ public final class TtsHandler {
     private static final long WAV_WAIT_STEP_MS = 100L;
 
     private TtsHandler() {}
+
+    // ============================================================
+    //  Эндпоинты для тестов /api/tts/*
+    // ============================================================
 
     public static void handleSay(HttpExchange ex) throws IOException {
         Http.setCors(ex);
@@ -36,7 +39,7 @@ public final class TtsHandler {
         try {
             if (!body.isBlank()) {
                 JSONObject req = new JSONObject(body);
-                text = req.optString("text", "").trim();
+                text = req.optString("text", req.optString("input", "")).trim();
                 voice = req.optString("voice", null);
                 speed = req.has("speed") ? req.optInt("speed", 90) : null;
             }
@@ -46,11 +49,7 @@ public final class TtsHandler {
         }
 
         if (text.isEmpty()) {
-            Http.writeError(ex, 400, "field 'text' is required");
-            return;
-        }
-        if (text.length() > MAX_TEXT_LENGTH) {
-            Http.writeError(ex, 413, "text too long (max " + MAX_TEXT_LENGTH + " chars)");
+            Http.writeError(ex, 400, "field 'text' or 'input' is required");
             return;
         }
 
@@ -61,9 +60,7 @@ public final class TtsHandler {
             resp.put("exitCode", r.exitCode);
             if (r.exitCode != 0) {
                 resp.put("message", "Govorilka_cp завершилась с кодом " + r.exitCode);
-                if (r.stderr != null && !r.stderr.isBlank()) {
-                    resp.put("stderr", r.stderr);
-                }
+                if (r.stderr != null && !r.stderr.isBlank()) resp.put("stderr", r.stderr);
             }
             Http.writeJson(ex, r.exitCode == 0 ? 200 : 500, resp);
         } catch (Exception e) {
@@ -90,27 +87,30 @@ public final class TtsHandler {
         try {
             if (!body.isBlank()) {
                 JSONObject req = new JSONObject(body);
-                text = req.optString("text", "").trim();
+                text = req.optString("text", req.optString("input", "")).trim();
                 voice = req.optString("voice", null);
                 speed = req.has("speed") ? req.optInt("speed", 90) : null;
-            }
-        } catch (Exception e) {
-            // Если GET запрос, берем из URL параметров
-            String query = ex.getRequestURI().getQuery();
-            if (query != null) {
-                for (String param : query.split("&")) {
-                    String[] kv = param.split("=", 2);
-                    if (kv.length == 2) {
-                        if (kv[0].equals("text")) text = java.net.URLDecoder.decode(kv[1], java.nio.charset.StandardCharsets.UTF_8);
-                        if (kv[0].equals("voice")) voice = java.net.URLDecoder.decode(kv[1], java.nio.charset.StandardCharsets.UTF_8);
-                        if (kv[0].equals("speed")) try { speed = Integer.parseInt(kv[1]); } catch (Exception ignored) {}
+            } else {
+                // Если GET запрос, берем из URL параметров
+                String query = ex.getRequestURI().getQuery();
+                if (query != null) {
+                    for (String param : query.split("&")) {
+                        String[] kv = param.split("=", 2);
+                        if (kv.length == 2) {
+                            if (kv[0].equals("text") || kv[0].equals("input")) text = java.net.URLDecoder.decode(kv[1], java.nio.charset.StandardCharsets.UTF_8);
+                            if (kv[0].equals("voice")) voice = java.net.URLDecoder.decode(kv[1], java.nio.charset.StandardCharsets.UTF_8);
+                            if (kv[0].equals("speed")) try { speed = Integer.parseInt(kv[1]); } catch (Exception ignored) {}
+                        }
                     }
                 }
             }
+        } catch (Exception e) {
+            Http.writeError(ex, 400, "invalid json: " + e.getMessage());
+            return;
         }
 
         if (text.isEmpty()) {
-            Http.writeError(ex, 400, "field 'text' is required");
+            Http.writeError(ex, 400, "field 'text' or 'input' is required");
             return;
         }
         if (text.length() > MAX_TEXT_LENGTH) {
@@ -154,6 +154,19 @@ public final class TtsHandler {
         JSONObject resp = new JSONObject().put("status", "ok").put("message", "stopped");
         Http.writeJson(ex, 200, resp);
     }
+
+    // ============================================================
+    //  Новый эндпоинт для ChatDemoNodeJS (/v1/tools/tts)
+    // ============================================================
+    public static void handleV1ToolsTts(HttpExchange ex) throws IOException {
+        // Перенаправляем запрос в наш метод обработки WAV,
+        // так как фронтенд ожидает получить аудиофайл в ответ.
+        handleWav(ex);
+    }
+
+    // ============================================================
+    //  Вспомогательные методы
+    // ============================================================
 
     private static boolean waitForWavFile(Path wavFile, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
