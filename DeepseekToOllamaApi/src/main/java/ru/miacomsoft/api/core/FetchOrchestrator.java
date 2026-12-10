@@ -143,6 +143,14 @@ public final class FetchOrchestrator {
                     ollamaReq.put("tools", tools);
                 }
 
+                // === [DEBUG] ИСХОДЯЩИЙ ЗАПРОС В LLM ===
+                if (AppConfig.current().debug) {
+                    System.out.println("\n================ [DEBUG] OUTGOING REQUEST TO LLM (Ollama) ================");
+                    System.out.println("Iteration: " + (iter + 1) + " / " + (maxIter + 1));
+                    System.out.println(ollamaReq.toString(2));
+                    System.out.println("===========================================================================\n");
+                }
+
                 final StringBuilder answerSb = new StringBuilder();
                 final StringBuilder thinkingSb = new StringBuilder();
                 final JSONArray nativeToolCalls = new JSONArray();

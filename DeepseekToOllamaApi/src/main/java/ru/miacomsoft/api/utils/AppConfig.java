@@ -24,6 +24,7 @@ public final class AppConfig {
     public static final String DEFAULT_MODEL      = "deepseek-r1:8b";
 
     public static final boolean DEFAULT_THINK     = true;
+    public static final boolean DEFAULT_DEBUG     = false;
     public static final long DEFAULT_MAX_FILE_STORAGE_MB = 256L;
 
     public static final boolean DEFAULT_ALLOW_LLM_FETCH    = true;
@@ -75,6 +76,7 @@ public final class AppConfig {
     public final List<String> apiKeys;
     public final Set<String>  inlineExtensions;
     public final boolean      think;
+    public final boolean      debug;
     public final long         maxFileStorageBytes;
     public final String       sourcePath;
 
@@ -113,7 +115,7 @@ public final class AppConfig {
 
     private AppConfig(int port, String ollamaUrl, String model,
                       List<String> apiKeys, Set<String> inlineExtensions,
-                      boolean think, long maxFileStorageBytes, String sourcePath,
+                      boolean think, boolean debug, long maxFileStorageBytes, String sourcePath,
                       boolean allowLlmFetch, boolean allowLlmExec, boolean allowLlmWrite, int maxFetchIterations,
                       boolean allowLlmDb, boolean allowLlmDbWrite, JSONArray dbConnections,
                       JSONArray apiEndpoints,
@@ -128,6 +130,7 @@ public final class AppConfig {
         this.apiKeys = apiKeys;
         this.inlineExtensions = inlineExtensions;
         this.think = think;
+        this.debug = debug;
         this.maxFileStorageBytes = maxFileStorageBytes;
         this.sourcePath = sourcePath;
         this.allowLlmFetch = allowLlmFetch;
@@ -165,6 +168,7 @@ public final class AppConfig {
                 Collections.emptyList(),
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
                 DEFAULT_THINK,
+                DEFAULT_DEBUG,
                 DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
                 null,
                 DEFAULT_ALLOW_LLM_FETCH,
@@ -323,6 +327,10 @@ public final class AppConfig {
                 + "  // (deepseek-r1, qwen3, ...). Клиент может переопределить через\n"
                 + "  // параметр запроса \"think\".\n"
                 + "  \"think\": " + DEFAULT_THINK + ",\n"
+                + "\n"
+                + "  // Выводить в консоль полные JSON-запросы от клиента и в LLM.\n"
+                + "  // По умолчанию false (отключено), чтобы не засорять консоль.\n"
+                + "  \"debug\": " + DEFAULT_DEBUG + ",\n"
                 + "\n"
                 + "  // ============================================================\n"
                 + "  //  LLM: системный промпт и температура\n"
@@ -569,6 +577,7 @@ public final class AppConfig {
             }
 
             boolean think = o.optBoolean("think", DEFAULT_THINK);
+            boolean debug = o.optBoolean("debug", DEFAULT_DEBUG);
             boolean allowLlmFetch = o.optBoolean("allow_llm_fetch", DEFAULT_ALLOW_LLM_FETCH);
             boolean allowLlmExec = o.optBoolean("allow_llm_exec", DEFAULT_ALLOW_LLM_EXEC);
             boolean allowLlmWrite = o.optBoolean("allow_llm_write", DEFAULT_ALLOW_LLM_WRITE);
@@ -630,7 +639,7 @@ public final class AppConfig {
                     port, ollamaUrl, model,
                     Collections.unmodifiableList(apiKeys),
                     Collections.unmodifiableSet(inlineExt),
-                    think,
+                    think, debug,
                     maxStorageMb * 1024 * 1024,
                     path.toAbsolutePath().toString(),
                     allowLlmFetch, allowLlmExec, allowLlmWrite, maxFetchIterations,
@@ -699,6 +708,7 @@ public final class AppConfig {
                 + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
                 + ", apiEndpoints=" + apiEndpoints.length()
                 + ", temperature=" + temperature
+                + ", debug=" + debug
                 + ", systemPrompt.length=" + (systemPrompt == null ? 0 : systemPrompt.length()) + "}";
     }
 }

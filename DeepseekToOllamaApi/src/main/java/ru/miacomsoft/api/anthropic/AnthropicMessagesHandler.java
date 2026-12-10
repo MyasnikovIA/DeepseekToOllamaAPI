@@ -41,6 +41,14 @@ public final class AnthropicMessagesHandler {
         JSONObject req;
         try {
             req = new JSONObject(body);
+
+            // === [DEBUG] ВХОДЯЩИЙ ЗАПРОС ОТ КЛИЕНТА ===
+            if (AppConfig.current().debug) {
+                System.out.println("\n================ [DEBUG] INCOMING CLIENT REQUEST ================");
+                System.out.println(req.toString(2)); // Вывод с отступами в 2 пробела
+                System.out.println("=================================================================\n");
+            }
+
         } catch (Exception e) {
             Http.writeError(ex, 400, "invalid json: " + e.getMessage());
             return;
