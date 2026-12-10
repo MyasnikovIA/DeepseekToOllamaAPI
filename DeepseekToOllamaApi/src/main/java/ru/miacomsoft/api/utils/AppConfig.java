@@ -43,20 +43,23 @@ public final class AppConfig {
     public static final boolean DEFAULT_ALLOW_LLM_MEMORY_WRITE = true;
 
     // ===== Python execution (Jupyter-like session) =====
-    /** Пустая строка = автодетект (python3 → python → py -3 на Windows). */
     public static final String  DEFAULT_PYTHON_EXECUTABLE  = "";
     public static final boolean DEFAULT_ALLOW_LLM_PYTHON   = true;
     public static final int     DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC = 600;
 
+    // ===== Govorilka (Text-to-Speech) =====
+    public static final String  DEFAULT_GOVORILKA_DIR      = "Govorilka_cp";
+    public static final String  DEFAULT_GOVORILKA_VOICE    = "irina";
+    public static final int     DEFAULT_GOVORILKA_SPEED    = 90;
+    public static final int     DEFAULT_GOVORILKA_TIMEOUT_SEC = 60;
+
     public static final String  DEFAULT_WORKSPACE_DIR      = "workspace";
 
-    /** Системный промпт по умолчанию: клиент загружает его в настройки при первом запуске. */
     public static final String  DEFAULT_SYSTEM_PROMPT =
             "You are a helpful, harmless, and honest AI assistant. "
                     + "Answer clearly and concisely. If you are unsure, say so. "
                     + "Follow the user instructions and formatting preferences.";
 
-    /** Температура генерации по умолчанию (0.0 – 2.0). */
     public static final double  DEFAULT_TEMPERATURE        = 0.7;
 
     public static final Set<String> DEFAULT_INLINE_EXTENSIONS = Set.of(
@@ -89,7 +92,6 @@ public final class AppConfig {
     public final boolean      allowLlmDbWrite;
     public final JSONArray    dbConnections;
 
-    /** Именованные API-endpoint'ы из config.json (name, url, api_key). */
     public final JSONArray    apiEndpoints;
 
     public final String       embeddingModel;
@@ -99,15 +101,16 @@ public final class AppConfig {
     public final boolean      allowLlmMemory;
     public final boolean      allowLlmMemoryWrite;
 
-    // === Python execution ===
     public final boolean      allowLlmPython;
     public final String       pythonExecutable;
     public final int          pythonSessionIdleTimeoutSec;
 
-    // === LLM defaults for client ===
-    /** Системный промпт по умолчанию, загружается клиентом в настройки. */
+    public final String       govorilkaDir;
+    public final String       govorilkaVoice;
+    public final int          govorilkaSpeed;
+    public final int          govorilkaTimeoutSec;
+
     public final String       systemPrompt;
-    /** Температура по умолчанию, клиент показывает её в настройках и отправляет обратно. */
     public final double       temperature;
 
     public volatile String    workspaceDir;
@@ -122,6 +125,7 @@ public final class AppConfig {
                       String embeddingModel, String memoryDbPath, int memoryTopK,
                       double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite,
                       boolean allowLlmPython, String pythonExecutable, int pythonSessionIdleTimeoutSec,
+                      String govorilkaDir, String govorilkaVoice, int govorilkaSpeed, int govorilkaTimeoutSec,
                       String workspaceDir, JSONArray namedDirectories,
                       String systemPrompt, double temperature) {
         this.port = port;
@@ -150,6 +154,10 @@ public final class AppConfig {
         this.allowLlmPython = allowLlmPython;
         this.pythonExecutable = pythonExecutable;
         this.pythonSessionIdleTimeoutSec = pythonSessionIdleTimeoutSec;
+        this.govorilkaDir = govorilkaDir;
+        this.govorilkaVoice = govorilkaVoice;
+        this.govorilkaSpeed = govorilkaSpeed;
+        this.govorilkaTimeoutSec = govorilkaTimeoutSec;
         this.workspaceDir = workspaceDir;
         this.namedDirectories = namedDirectories;
         this.systemPrompt = systemPrompt;
@@ -167,31 +175,15 @@ public final class AppConfig {
                 DEFAULT_PORT, DEFAULT_OLLAMA_URL, DEFAULT_MODEL,
                 Collections.emptyList(),
                 Collections.unmodifiableSet(new LinkedHashSet<>(DEFAULT_INLINE_EXTENSIONS)),
-                DEFAULT_THINK,
-                DEFAULT_DEBUG,
-                DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024,
-                null,
-                DEFAULT_ALLOW_LLM_FETCH,
-                DEFAULT_ALLOW_LLM_EXEC,
-                DEFAULT_ALLOW_LLM_WRITE,
-                DEFAULT_MAX_FETCH_ITERATIONS,
-                DEFAULT_ALLOW_LLM_DB,
-                DEFAULT_ALLOW_LLM_DB_WRITE,
-                new JSONArray(),
-                new JSONArray(),
-                DEFAULT_EMBEDDING_MODEL,
-                DEFAULT_MEMORY_DB_PATH,
-                DEFAULT_MEMORY_TOP_K,
-                DEFAULT_MEMORY_MIN_SCORE,
-                DEFAULT_ALLOW_LLM_MEMORY,
-                DEFAULT_ALLOW_LLM_MEMORY_WRITE,
-                DEFAULT_ALLOW_LLM_PYTHON,
-                DEFAULT_PYTHON_EXECUTABLE,
-                DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC,
-                DEFAULT_WORKSPACE_DIR,
-                new JSONArray(),
-                DEFAULT_SYSTEM_PROMPT,
-                DEFAULT_TEMPERATURE);
+                DEFAULT_THINK, DEFAULT_DEBUG, DEFAULT_MAX_FILE_STORAGE_MB * 1024 * 1024, null,
+                DEFAULT_ALLOW_LLM_FETCH, DEFAULT_ALLOW_LLM_EXEC, DEFAULT_ALLOW_LLM_WRITE, DEFAULT_MAX_FETCH_ITERATIONS,
+                DEFAULT_ALLOW_LLM_DB, DEFAULT_ALLOW_LLM_DB_WRITE, new JSONArray(), new JSONArray(),
+                DEFAULT_EMBEDDING_MODEL, DEFAULT_MEMORY_DB_PATH, DEFAULT_MEMORY_TOP_K, DEFAULT_MEMORY_MIN_SCORE,
+                DEFAULT_ALLOW_LLM_MEMORY, DEFAULT_ALLOW_LLM_MEMORY_WRITE,
+                DEFAULT_ALLOW_LLM_PYTHON, DEFAULT_PYTHON_EXECUTABLE, DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC,
+                DEFAULT_GOVORILKA_DIR, DEFAULT_GOVORILKA_VOICE, DEFAULT_GOVORILKA_SPEED, DEFAULT_GOVORILKA_TIMEOUT_SEC,
+                DEFAULT_WORKSPACE_DIR, new JSONArray(),
+                DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE);
     }
 
     public static AppConfig load(String[] args) {
@@ -430,6 +422,23 @@ public final class AppConfig {
                 + "  \"python_session_idle_timeout_sec\": " + DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC + ",\n"
                 + "\n"
                 + "  // ============================================================\n"
+                + "  //  Озвучивание текста (Govorilka_cp - только для Windows)\n"
+                + "  // ============================================================\n"
+                + "  //\n"
+                + "  // Каталог с утилитой Govorilka_cp.exe (относительно исполняемого файла).\n"
+                + "  // Оставьте пустым, чтобы использовать каталог по умолчанию рядом с jar.\n"
+                + "  \"govorilka_dir\": \"" + DEFAULT_GOVORILKA_DIR + "\",\n"
+                + "\n"
+                + "  // Голос по умолчанию (например: irina, yuri, ...)\n"
+                + "  \"govorilka_voice\": \"" + DEFAULT_GOVORILKA_VOICE + "\",\n"
+                + "\n"
+                + "  // Скорость речи по умолчанию (обычно 60-120)\n"
+                + "  \"govorilka_speed\": " + DEFAULT_GOVORILKA_SPEED + ",\n"
+                + "\n"
+                + "  // Таймаут выполнения процесса озвучивания в секундах\n"
+                + "  \"govorilka_timeout_sec\": " + DEFAULT_GOVORILKA_TIMEOUT_SEC + ",\n"
+                + "\n"
+                + "  // ============================================================\n"
                 + "  //  Базы данных\n"
                 + "  // ============================================================\n"
                 + "  //\n"
@@ -612,11 +621,17 @@ public final class AppConfig {
 
             boolean allowLlmPython = o.optBoolean("allow_llm_python", DEFAULT_ALLOW_LLM_PYTHON);
             String pythonExecutable = o.optString("python_executable", DEFAULT_PYTHON_EXECUTABLE).trim();
-            int pythonSessionIdleTimeoutSec = o.optInt("python_session_idle_timeout_sec",
-                    DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC);
+            int pythonSessionIdleTimeoutSec = o.optInt("python_session_idle_timeout_sec", DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC);
             if (pythonSessionIdleTimeoutSec < 0) {
                 pythonSessionIdleTimeoutSec = DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC;
             }
+
+            String govorilkaDir = o.optString("govorilka_dir", DEFAULT_GOVORILKA_DIR).trim();
+            if (govorilkaDir.isEmpty()) govorilkaDir = DEFAULT_GOVORILKA_DIR;
+            String govorilkaVoice = o.optString("govorilka_voice", DEFAULT_GOVORILKA_VOICE).trim();
+            if (govorilkaVoice.isEmpty()) govorilkaVoice = DEFAULT_GOVORILKA_VOICE;
+            int govorilkaSpeed = o.optInt("govorilka_speed", DEFAULT_GOVORILKA_SPEED);
+            int govorilkaTimeoutSec = o.optInt("govorilka_timeout_sec", DEFAULT_GOVORILKA_TIMEOUT_SEC);
 
             String workspaceDir = o.optString("workspace_dir", DEFAULT_WORKSPACE_DIR).trim();
             if (workspaceDir.isEmpty()) workspaceDir = DEFAULT_WORKSPACE_DIR;
@@ -624,7 +639,6 @@ public final class AppConfig {
             JSONArray namedDirectories = o.optJSONArray("named_directories");
             if (namedDirectories == null) namedDirectories = new JSONArray();
 
-            // === LLM defaults for client ===
             String systemPrompt = o.optString("system_prompt", DEFAULT_SYSTEM_PROMPT).trim();
             if (systemPrompt.isEmpty()) systemPrompt = DEFAULT_SYSTEM_PROMPT;
 
@@ -648,6 +662,7 @@ public final class AppConfig {
                     embeddingModel, memoryDbPath, memoryTopK, memoryMinScore,
                     allowLlmMemory, allowLlmMemoryWrite,
                     allowLlmPython, pythonExecutable, pythonSessionIdleTimeoutSec,
+                    govorilkaDir, govorilkaVoice, govorilkaSpeed, govorilkaTimeoutSec,
                     workspaceDir, namedDirectories,
                     systemPrompt, temperature);
         } catch (IOException | RuntimeException e) {
@@ -705,6 +720,7 @@ public final class AppConfig {
         return "AppConfig{port=" + port + ", model='" + model + "', allowLlmWrite=" + allowLlmWrite
                 + ", allowLlmPython=" + allowLlmPython
                 + ", pythonExecutable='" + (pythonExecutable.isEmpty() ? "<auto>" : pythonExecutable) + "'"
+                + ", govorilkaDir='" + govorilkaDir + "', govorilkaVoice='" + govorilkaVoice + "', govorilkaSpeed=" + govorilkaSpeed + "'"
                 + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
                 + ", apiEndpoints=" + apiEndpoints.length()
                 + ", temperature=" + temperature

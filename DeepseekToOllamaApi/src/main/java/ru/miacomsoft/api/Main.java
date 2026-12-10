@@ -9,6 +9,7 @@ import ru.miacomsoft.api.core.ApiEndpointRegistry;
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
+import ru.miacomsoft.api.core.TtsHandler; // <--- ДОБАВЛЕН ИМПОРТ
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesRouter;
 import ru.miacomsoft.api.memory.MemoryService;
@@ -83,6 +84,8 @@ public class Main {
                 + " (exe=" + (cfg.pythonExecutable == null || cfg.pythonExecutable.isBlank()
                 ? "<auto>" : cfg.pythonExecutable)
                 + ", idle_timeout_sec=" + cfg.pythonSessionIdleTimeoutSec + ")");
+        Log.info(LogSubsystem.SERVER, "tts (govorilka): " + (cfg.govorilkaDir.isEmpty() ? "<disabled>" : cfg.govorilkaDir)
+                + " (voice=" + cfg.govorilkaVoice + ", speed=" + cfg.govorilkaSpeed + ")");
         System.out.println();
 
         // 9. Shutdown hook — убить Python subprocess при выходе JVM
@@ -102,6 +105,11 @@ public class Main {
 
         // Публичный эндпоинт конфигурации для клиента (system_prompt, temperature).
         server.createContext("/api/config/public", ru.miacomsoft.api.core.PublicConfigHandler::handle);
+
+        // === РЕГИСТРАЦИЯ TTS ЭНДПОИНТОВ ===
+        server.createContext("/api/tts/say", TtsHandler::handleSay);
+        server.createContext("/api/tts/wav", TtsHandler::handleWav);
+        server.createContext("/api/tts/stop", TtsHandler::handleStop);
 
         // Умный диспетчер для списков моделей (разрешает конфликт путей /v1/models)
         server.createContext("/v1/models", Main::handleModels);
@@ -128,7 +136,6 @@ public class Main {
      * по наличию специфичных заголовков, и вызывает нужный обработчик.
      */
     private static void handleModels(HttpExchange ex) throws IOException {
-        // Клиенты Anthropic (включая Qwen) передают x-api-key или anthropic-version
         String anthropicVersion = ex.getRequestHeaders().getFirst("anthropic-version");
         String xApiKey = ex.getRequestHeaders().getFirst("x-api-key");
 

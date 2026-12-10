@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Тест озвучки Govorilka</title>
+    <style>
+        body { font-family: system-ui, sans-serif; padding: 20px; max-width: 600px; }
+        textarea { width: 100%; height: 100px; margin-bottom: 10px; padding: 10px; }
+        button { padding: 10px 15px; cursor: pointer; background: #0ea5e9; color: white; border: none; border-radius: 5px; font-weight: bold; }
+        button:hover { background: #0284c7; }
+        #status { margin-top: 15px; font-weight: bold; color: #333; }
+        #error { color: red; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<h2>Тест озвучки (Govorilka)</h2>
+
+<textarea id="textToSpeak">Привет! Это тест озвучивания текста через Java-прокси.</textarea>
+
+<div>
+    <button onclick="playInBrowser()">▶ Сгенерировать и проиграть в браузере (WAV)</button>
+    <button onclick="sayOnServer()" style="background: #22c55e;">🔊 Озвучить на сервере</button>
+</div>
+
+<div id="status"></div>
+<div id="error"></div>
+
+<script>
+    // Ваш Java-прокси
+    const API_URL = 'http://127.0.0.1:8082';
+
+    // 1. Функция для генерации WAV и воспроизведения прямо в браузере
+    async function playInBrowser() {
+        const text = document.getElementById('textToSpeak').value;
+        const status = document.getElementById('status');
+        const error = document.getElementById('error');
+
+        status.textContent = "Генерация WAV...";
+        error.textContent = "";
+
+        try {
+            const response = await fetch(API_URL + '/api/tts/wav', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    text: text,
+                    voice: "irina",
+                    speed: 90
+                })
+            });
+
+            if (!response.ok) {
+                const errData = await response.json();
+                throw new Error(errData.error?.message || 'Ошибка сервера');
+            }
+
+            // Получаем аудио-файл как Blob
+            const blob = await response.blob();
+            const audioUrl = URL.createObjectURL(blob);
+
+            // Воспроизводим
+            const audio = new Audio(audioUrl);
+            audio.play();
+
+            status.textContent = "Воспроизведение...";
+            audio.onended = () => {
+                status.textContent = "Воспроизведение завершено.";
+                URL.revokeObjectURL(audioUrl); // Очищаем память
+            };
+
+        } catch (e) {
+            status.textContent = "Ошибка.";
+            error.textContent = e.message;
+        }
+    }
+
+    // 2. Функция для озвучивания прямо на сервере (колонки сервера)
+    async function sayOnServer() {
+        const text = document.getElementById('textToSpeak').value;
+        const status = document.getElementById('status');
+        const error = document.getElementById('error');
+
+        status.textContent = "Отправка команды на сервер...";
+        error.textContent = "";
+
+        try {
+            const response = await fetch(API_URL + '/api/tts/say', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    text: text,
+                    voice: "irina",
+                    speed: 90
+                })
+            });
+
+            const data = await response.json();
+
+            if (response.ok && data.status === 'ok') {
+                status.textContent = "Сервер успешно озвучил текст!";
+            } else {
+                throw new Error(data.message || 'Неизвестная ошибка');
+            }
+
+        } catch (e) {
+            status.textContent = "Ошибка.";
+            error.textContent = e.message;
+        }
+    }
+</script>
+</body>
+</html>

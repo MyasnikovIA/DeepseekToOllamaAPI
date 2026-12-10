@@ -7,9 +7,8 @@ import java.util.List;
 /**
  * Проверка API Key по заголовкам запроса.
  *
- *   - apiKeys не пуст  → ключ запроса должен совпасть с одним из списка.
- *   - apiKeys пуст     → принимается любой непустой ключ.
- *   - ключа нет совсем → отказ (401).
+ *   - apiKeys пуст  → разрешены любые запросы (даже без ключа) — удобно для локальной разработки.
+ *   - apiKeys не пуст → ключ запроса ОБЯЗАТЕЛЕН и должен совпасть с одним из списка.
  *
  * Ключ берётся из x-api-key (приоритет) или Authorization: Bearer.
  * OPTIONS обрабатывается в Http.gate() до вызова Auth.check().
@@ -20,13 +19,16 @@ public final class Auth {
     }
 
     public static boolean check(HttpExchange ex, List<String> apiKeys) {
+        // Если список ключей пуст, пропускаем ВСЕХ (даже без ключа)
+        if (apiKeys == null || apiKeys.isEmpty()) {
+            return true;
+        }
+
         String key = extractKey(ex);
         if (key == null || key.isEmpty()) {
             return false;
         }
-        if (apiKeys == null || apiKeys.isEmpty()) {
-            return true;
-        }
+
         return apiKeys.contains(key);
     }
 
