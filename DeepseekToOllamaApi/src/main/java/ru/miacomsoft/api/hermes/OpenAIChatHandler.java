@@ -43,10 +43,21 @@ public final class OpenAIChatHandler {
         JSONObject req;
         try {
             req = new JSONObject(body);
+
+            // === [DEBUG] ВХОДЯЩИЙ ЗАПРОС ОТ КЛИЕНТА ===
+            if (AppConfig.current().debug) {
+                System.out.println("\n================ [DEBUG] INCOMING CLIENT REQUEST (OpenAI) ================");
+                System.out.println(req.toString(2));
+                System.out.println("==========================================================================\n");
+            }
+
         } catch (Exception e) {
             Http.writeError(ex, 400, "invalid json: " + e.getMessage());
             return;
         }
+
+        // Имя модели, которое запросил клиент (ProxyAI). Нужно для корректного SSE.
+        String clientModel = req.optString("model", "gpt-3.5-turbo");
 
         // === temperature: клиент может присылать в теле запроса; иначе — из config ===
         double temperature = req.optDouble("temperature", AppConfig.current().temperature);
@@ -59,7 +70,8 @@ public final class OpenAIChatHandler {
 
         // === 1. ПЕРЕХВАТ ОБЫЧНЫХ КОМАНД ===
         if (!visiblePath && lastUserText != null) {
-            SseWriter.setOpenAIMode(true);
+            // Передаем имя модели, чтобы ProxyAI не игнорировал ответ
+            SseWriter.setOpenAIMode(true, clientModel);
             try {
                 if (CommandRouter.tryExecute(ex, lastUserText)) {
                     return;
@@ -80,7 +92,7 @@ public final class OpenAIChatHandler {
                 ex.sendResponseHeaders(200, 0);
                 OutputStream os = ex.getResponseBody();
                 SseWriter sse = new SseWriter(os);
-                SseWriter.setOpenAIMode(true);
+                SseWriter.setOpenAIMode(true, clientModel);
                 sse.startMessage(resolveDisplayModel(req));
                 try {
                     String expanded = CommandRouter.tryExpandContext(lastUserText, false, null);
@@ -181,7 +193,7 @@ public final class OpenAIChatHandler {
         OutputStream os = ex.getResponseBody();
 
         SseWriter sse = new SseWriter(os);
-        SseWriter.setOpenAIMode(true);
+        SseWriter.setOpenAIMode(true, clientModel);
         try {
             if (visiblePath) {
                 sse.startMessage(displayModel);

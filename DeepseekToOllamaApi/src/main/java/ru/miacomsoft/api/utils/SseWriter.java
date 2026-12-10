@@ -22,12 +22,27 @@ public class SseWriter {
     // Флаг, чтобы SseWriter знал, в каком формате отвечать (OpenAI или Anthropic)
     private static final ThreadLocal<Boolean> isOpenAI = ThreadLocal.withInitial(() -> false);
 
+    // Реальное имя модели для OpenAI-клиентов (ProxyAI)
+    private static final ThreadLocal<String> openAIModel = ThreadLocal.withInitial(() -> "gpt-3.5-turbo");
+
     public static void setOpenAIMode(boolean openai) {
+        setOpenAIMode(openai, null);
+    }
+
+    public static void setOpenAIMode(boolean openai, String modelName) {
         isOpenAI.set(openai);
+        if (openai && modelName != null && !modelName.isEmpty()) {
+            openAIModel.set(modelName);
+        }
     }
 
     public static void clearOpenAIMode() {
         isOpenAI.remove();
+        openAIModel.remove();
+    }
+
+    public static boolean isOpenAIMode() {
+        return isOpenAI.get();
     }
 
     public SseWriter(OutputStream os) {
@@ -76,9 +91,12 @@ public class SseWriter {
     }
 
     public void startMessage(String modelName) {
+        if (isOpenAI.get()) {
+            // В OpenAI режиме ProxyAI ожидает реальное имя модели, иначе он игнорирует ответ
+            this.currentModel = openAIModel.get();
+            return;
+        }
         this.currentModel = modelName;
-        if (isOpenAI.get()) return; // OpenAI не отправляет message_start в начале
-
         JSONObject startMsg = new JSONObject();
         startMsg.put("id", "msg-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         startMsg.put("type", "message");
@@ -141,7 +159,7 @@ public class SseWriter {
                     .put("id", chunkId)
                     .put("object", "chat.completion.chunk")
                     .put("created", created)
-                    .put("model", currentModel)
+                    .put("model", currentModel) // теперь здесь будет реальное имя модели
                     .put("choices", new JSONArray().put(choice));
             event(payload);
             return;

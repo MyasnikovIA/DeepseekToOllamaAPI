@@ -20,11 +20,6 @@ import java.util.Locale;
 
 /**
  * Команда "model:" — управление активной моделью и API-endpoint'ами.
- *
- * Все переключения (use / <model> / <ep>/<model>) вызывают
- * RuntimeState.setActiveModelPinned(...), то есть модель ФИКСИРУЕТСЯ:
- * последующие чат-запросы используют её, даже если клиент присылает
- * в теле другое имя модели. Снять фиксацию — `model:unpin` или `model:reset`.
  */
 public class ModelCommand implements Command {
 
@@ -429,11 +424,11 @@ public class ModelCommand implements Command {
         // === Ключевое изменение: PIN ===
         RuntimeState.setActiveModelPinned(model, endpoint, forceEmb);
 
-        return "✅ Switched to `" + endpoint + "/" + model + "` 🔒 pinned"
-                + (RuntimeState.isEmbeddingMode() ? " *(embedding mode)*" : "") + "\n"
-                + "- endpoint URL: `" + ep.url + "`\n"
+        return "✅ Успешно переключено на: `" + endpoint + "/" + model + "` 🔒 (Pinned)\n\n"
+                + "- URL: `" + ep.url + "`\n"
                 + "- api_key: `" + ep.maskedApiKey() + "`\n"
-                + "\n*Client-sent model name will be IGNORED until `model:unpin` or `model:reset`.*\n";
+                + "\n*Имя модели, отправляемое клиентом, теперь будет игнорироваться. "
+                + "Чтобы вернуть автоматический выбор, введите `model:unpin`.*\n";
     }
 
     // ============================================================
