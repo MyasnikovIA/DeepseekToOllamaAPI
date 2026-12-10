@@ -49,6 +49,7 @@ import {
   useAsrOriginEditor,
   useTtsOriginEditor,
 } from './ApiKeyField.js'
+import { AudioDeviceSelect } from './AudioDeviceSelect.js' // <-- ДОБАВЛЕН ИМПОРТ
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
@@ -68,8 +69,8 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
 ]
 
 const SettingsContent = ({
-  historyImport,
-}: {
+                           historyImport,
+                         }: {
   historyImport: ReturnType<typeof useHistoryImport>
 }) => {
   const t = useTranslate()
@@ -83,78 +84,94 @@ const SettingsContent = ({
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
   return (
-    <>
-      <Modal
-        title={t('settings')}
-        closable
-        className={styles.dialog}
-        mainClassName={styles.dialogMain}
-        onClose={() => {
-          if (!historyDelete.busy) {
-            historyImport.dismiss()
-            closeSettings()
-          }
-        }}
-      >
-        <div role="tablist" className={styles.navigation}>
-          {sections.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="tab"
-              aria-selected={section === item.value}
-              className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
-              onClick={() => setSection(item.value)}
-            >
-              {item.icon}
-              {t(item.label)}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" className={styles.content}>
-          {section === 'general' ? (
-            <>
-              <SystemPromptSetting />
-              <TemperatureSetting />
-              <ThemeSetting />
-              <LocaleSetting />
-              <TtsVoiceSetting />
-              <LocationSetting />
-            </>
-          ) : (
-            <>
-              <ApiKeyField editor={apiKeyEditor} />
-              <ApiOriginField editor={apiOriginEditor} />
-              <AsrOriginField editor={asrOriginEditor} />
-              <TtsOriginField editor={ttsOriginEditor} />
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
-              <ExportHistory disabled={historyBusy} />
-              <SettingCell
-                label={t('deleteAllSessions')}
-                status={null}
-                action={
-                  <Button
-                    variant="dangerOutlined"
-                    size="m"
-                    className={styles.cellButton}
-                    disabled={historyBusy}
-                    onClick={historyDelete.open}
-                  >
-                    {t('delete')}
-                  </Button>
-                }
-              />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
-              {isMobile ? <ApiOriginConfirm editor={apiOriginEditor} /> : null}
-              {isMobile ? <AsrOriginConfirm editor={asrOriginEditor} /> : null}
-              {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null}
-            </>
-          )}
-        </div>
-      </Modal>
-      {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
-      {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
-    </>
+      <>
+        <Modal
+            title={t('settings')}
+            closable
+            className={styles.dialog}
+            mainClassName={styles.dialogMain}
+            onClose={() => {
+              if (!historyDelete.busy) {
+                historyImport.dismiss()
+                closeSettings()
+              }
+            }}
+        >
+          <div role="tablist" className={styles.navigation}>
+            {sections.map((item) => (
+                <button
+                    key={item.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={section === item.value}
+                    className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
+                    onClick={() => setSection(item.value)}
+                >
+                  {item.icon}
+                  {t(item.label)}
+                </button>
+            ))}
+          </div>
+          <div role="tabpanel" className={styles.content}>
+            {section === 'general' ? (
+                <>
+                  <SystemPromptSetting />
+                  <TemperatureSetting />
+                  <ThemeSetting />
+                  <LocaleSetting />
+                  <TtsVoiceSetting />
+                  <MicrophoneSetting /> {/* <-- ДОБАВЛЕНО СЮДА */}
+                  <LocationSetting />
+                </>
+            ) : (
+                <>
+                  <ApiKeyField editor={apiKeyEditor} />
+                  <ApiOriginField editor={apiOriginEditor} />
+                  <AsrOriginField editor={asrOriginEditor} />
+                  <TtsOriginField editor={ttsOriginEditor} />
+                  <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+                  <ExportHistory disabled={historyBusy} />
+                  <SettingCell
+                      label={t('deleteAllSessions')}
+                      status={null}
+                      action={
+                        <Button
+                            variant="dangerOutlined"
+                            size="m"
+                            className={styles.cellButton}
+                            disabled={historyBusy}
+                            onClick={historyDelete.open}
+                        >
+                          {t('delete')}
+                        </Button>
+                      }
+                  />
+                  {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+                  {isMobile ? <ApiOriginConfirm editor={apiOriginEditor} /> : null}
+                  {isMobile ? <AsrOriginConfirm editor={asrOriginEditor} /> : null}
+                  {isMobile ? <TtsOriginConfirm editor={ttsOriginEditor} /> : null}
+                </>
+            )}
+          </div>
+        </Modal>
+        {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
+        {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
+      </>
+  )
+}
+
+// ============================================================
+//  Microphone setting
+// ============================================================
+const MicrophoneSetting = () => {
+  const t = useTranslate()
+  return (
+      <SettingCell
+          label={t('audioDeviceLabel') || 'Микрофон'}
+          description={t('audioDeviceDescription') || 'Выберите устройство для записи голоса'}
+          status={null}
+          action={<AudioDeviceSelect />}
+      />
   )
 }
 
@@ -165,20 +182,20 @@ const SystemPromptSetting = () => {
   const t = useTranslate()
   const systemPrompt = useSettings((state) => state.systemPrompt)
   return (
-    <div className={styles.cell}>
-      <div className={styles.systemPromptField}>
-        <div className={styles.label}>{t('settingsSystemPrompt')}</div>
-        <div className={styles.description}>{t('settingsSystemPromptDescription')}</div>
-        <textarea
-          className={styles.systemPromptTextarea}
-          aria-label={t('settingsSystemPrompt')}
-          value={systemPrompt}
-          onChange={(event) => saveSystemPrompt(event.target.value)}
-          rows={6}
-          spellCheck={false}
-        />
+      <div className={styles.cell}>
+        <div className={styles.systemPromptField}>
+          <div className={styles.label}>{t('settingsSystemPrompt')}</div>
+          <div className={styles.description}>{t('settingsSystemPromptDescription')}</div>
+          <textarea
+              className={styles.systemPromptTextarea}
+              aria-label={t('settingsSystemPrompt')}
+              value={systemPrompt}
+              onChange={(event) => saveSystemPrompt(event.target.value)}
+              rows={6}
+              spellCheck={false}
+          />
+        </div>
       </div>
-    </div>
   )
 }
 
@@ -189,61 +206,63 @@ const TemperatureSetting = () => {
   const t = useTranslate()
   const temperature = useSettings((state) => state.temperature)
   return (
-    <div className={clsx(styles.cell, styles.row)}>
-      <div className={styles.text}>
-        <div className={styles.label}>{t('settingsTemperature')}</div>
-        <div className={styles.description}>{t('settingsTemperatureDescription')}</div>
+      <div className={clsx(styles.cell, styles.row)}>
+        <div className={styles.text}>
+          <div className={styles.label}>{t('settingsTemperature')}</div>
+          <div className={styles.description}>{t('settingsTemperatureDescription')}</div>
+        </div>
+        <div className={styles.temperatureField}>
+          <input
+              type="range"
+              min="0"
+              max="2"
+              step="0.1"
+              className={styles.temperatureSlider}
+              aria-label={t('settingsTemperature')}
+              value={temperature}
+              onChange={(event) => saveTemperature(Number(event.target.value))}
+          />
+          <span className={styles.temperatureValue}>{temperature.toFixed(1)}</span>
+        </div>
       </div>
-      <div className={styles.temperatureField}>
-        <input
-          type="range"
-          min="0"
-          max="2"
-          step="0.1"
-          className={styles.temperatureSlider}
-          aria-label={t('settingsTemperature')}
-          value={temperature}
-          onChange={(event) => saveTemperature(Number(event.target.value))}
-        />
-        <span className={styles.temperatureValue}>{temperature.toFixed(1)}</span>
-      </div>
-    </div>
   )
 }
 
+// ... (ОСТАЛЬНЫЕ КОМПОНЕНТЫ: DeleteAllConfirm, useHistoryDelete, LocationSetting, LocaleSetting, TtsVoiceSetting, ImportConfirm, themeOptions, ThemeSetting, errorStatus, SettingCell, useHistoryImport, ImportHistory, ExportHistory остаются БЕЗ ИЗМЕНЕНИЙ) ...
+
 const DeleteAllConfirm = ({
-  historyDelete,
-}: {
+                            historyDelete,
+                          }: {
   historyDelete: ReturnType<typeof useHistoryDelete>
 }) => {
   const t = useTranslate()
   return (
-    <Modal
-      title={t('deleteAllSessionsModalTitle')}
-      className={styles.deleteConfirm}
-      onClose={historyDelete.cancel}
-      footer={
-        <div className={styles.deleteActions} aria-busy={historyDelete.busy}>
-          <Button
-            variant="outlined"
-            autoFocus
-            disabled={historyDelete.busy}
-            onClick={historyDelete.cancel}
-          >
-            {t('cancel')}
-          </Button>
-          <Button
-            variant="danger"
-            disabled={historyDelete.busy}
-            onClick={() => void historyDelete.confirm()}
-          >
-            {t(historyDelete.busy ? 'historyDeleting' : 'deleteAllSessions')}
-          </Button>
-        </div>
-      }
-    >
-      {t('deleteAllSessionsModalDescription')}
-    </Modal>
+      <Modal
+          title={t('deleteAllSessionsModalTitle')}
+          className={styles.deleteConfirm}
+          onClose={historyDelete.cancel}
+          footer={
+            <div className={styles.deleteActions} aria-busy={historyDelete.busy}>
+              <Button
+                  variant="outlined"
+                  autoFocus
+                  disabled={historyDelete.busy}
+                  onClick={historyDelete.cancel}
+              >
+                {t('cancel')}
+              </Button>
+              <Button
+                  variant="danger"
+                  disabled={historyDelete.busy}
+                  onClick={() => void historyDelete.confirm()}
+              >
+                {t(historyDelete.busy ? 'historyDeleting' : 'deleteAllSessions')}
+              </Button>
+            </div>
+          }
+      >
+        {t('deleteAllSessionsModalDescription')}
+      </Modal>
   )
 }
 
@@ -288,62 +307,62 @@ const LocationSetting = () => {
   const locale = useSettings((state) => state.locale)
   const location = useSettings((state) => state.location)
   const province =
-    location?.region === 'CN'
-      ? provinces.find((item) => item.code === location.province)
-      : undefined
+      location?.region === 'CN'
+          ? provinces.find((item) => item.code === location.province)
+          : undefined
 
   return (
-    <SettingCell
-      label={t('settingsLocation')}
-      status={null}
-      className={styles.locationCell}
-      action={
-        <div className={styles.locationSelectors}>
-          {isChineseBrowser() ? (
-            <>
-              <Select
-                ariaLabel={t('settingsLocationProvince')}
-                className={styles.provinceSelect}
-                value={province?.code ?? ''}
-                placeholder={t('settingsLocationProvince')}
-                options={provinces.map((item) => ({ value: item.code, label: item.name }))}
-                onChange={(value) => {
-                  if (value !== province?.code) {
-                    setLocation({ region: 'CN', province: value })
-                  }
-                }}
-              />
-              <Select
-                ariaLabel={t('settingsLocationCity')}
-                className={styles.citySelect}
-                value={province ? (location?.city ?? '') : ''}
-                disabled={!province?.cities.length}
-                placeholder={t('settingsLocationCity')}
-                options={
-                  province?.cities.map((item) => ({ value: item.code, label: item.name })) ?? []
-                }
-                onChange={(value) => {
-                  if (province) {
-                    setLocation({ region: 'CN', province: province.code, city: value })
-                  }
-                }}
-              />
-            </>
-          ) : (
-            <Select
-              ariaLabel={t('settingsLocationRegion')}
-              className={styles.regionSelect}
-              value={location?.region ?? ''}
-              placeholder={t('settingsLocationRegion')}
-              options={regionCodes
-                .map((code) => ({ value: code, label: getRegionName(code, locale) }))
-                .sort((a, b) => a.label.localeCompare(b.label, locale))}
-              onChange={(value) => setLocation({ region: value })}
-            />
-          )}
-        </div>
-      }
-    />
+      <SettingCell
+          label={t('settingsLocation')}
+          status={null}
+          className={styles.locationCell}
+          action={
+            <div className={styles.locationSelectors}>
+              {isChineseBrowser() ? (
+                  <>
+                    <Select
+                        ariaLabel={t('settingsLocationProvince')}
+                        className={styles.provinceSelect}
+                        value={province?.code ?? ''}
+                        placeholder={t('settingsLocationProvince')}
+                        options={provinces.map((item) => ({ value: item.code, label: item.name }))}
+                        onChange={(value) => {
+                          if (value !== province?.code) {
+                            setLocation({ region: 'CN', province: value })
+                          }
+                        }}
+                    />
+                    <Select
+                        ariaLabel={t('settingsLocationCity')}
+                        className={styles.citySelect}
+                        value={province ? (location?.city ?? '') : ''}
+                        disabled={!province?.cities.length}
+                        placeholder={t('settingsLocationCity')}
+                        options={
+                            province?.cities.map((item) => ({ value: item.code, label: item.name })) ?? []
+                        }
+                        onChange={(value) => {
+                          if (province) {
+                            setLocation({ region: 'CN', province: province.code, city: value })
+                          }
+                        }}
+                    />
+                  </>
+              ) : (
+                  <Select
+                      ariaLabel={t('settingsLocationRegion')}
+                      className={styles.regionSelect}
+                      value={location?.region ?? ''}
+                      placeholder={t('settingsLocationRegion')}
+                      options={regionCodes
+                          .map((code) => ({ value: code, label: getRegionName(code, locale) }))
+                          .sort((a, b) => a.label.localeCompare(b.label, locale))}
+                      onChange={(value) => setLocation({ region: value })}
+                  />
+              )}
+            </div>
+          }
+      />
   )
 }
 
@@ -351,21 +370,21 @@ const LocaleSetting = () => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   return (
-    <SettingCell
-      label={t('settingsLocalePreference')}
-      status={null}
-      action={
-        <Select
-          ariaLabel={t('settingsLocalePreference')}
-          value={locale}
-          options={[
-            { value: 'zh-CN', label: t('settingsLocaleZhCN'), lang: 'zh-CN' },
-            { value: 'en-US', label: t('settingsLocaleEnUS'), lang: 'en' },
-          ]}
-          onChange={setLocale}
-        />
-      }
-    />
+      <SettingCell
+          label={t('settingsLocalePreference')}
+          status={null}
+          action={
+            <Select
+                ariaLabel={t('settingsLocalePreference')}
+                value={locale}
+                options={[
+                  { value: 'zh-CN', label: t('settingsLocaleZhCN'), lang: 'zh-CN' },
+                  { value: 'en-US', label: t('settingsLocaleEnUS'), lang: 'en' },
+                ]}
+                onChange={setLocale}
+            />
+          }
+      />
   )
 }
 
@@ -373,48 +392,48 @@ const TtsVoiceSetting = () => {
   const t = useTranslate()
   const ttsVoice = useSettings((state) => state.ttsVoice)
   return (
-    <SettingCell
-      label={t('settingsTtsVoice')}
-      status={null}
-      action={
-        <Select
-          ariaLabel={t('settingsTtsVoice')}
-          value={ttsVoice}
-          options={[
-            { value: 'stella', label: t('settingsTtsVoiceStella') },
-            { value: 'tide', label: t('settingsTtsVoiceTide') },
-          ]}
-          onChange={setTtsVoice}
-        />
-      }
-    />
+      <SettingCell
+          label={t('settingsTtsVoice')}
+          status={null}
+          action={
+            <Select
+                ariaLabel={t('settingsTtsVoice')}
+                value={ttsVoice}
+                options={[
+                  { value: 'stella', label: t('settingsTtsVoiceStella') },
+                  { value: 'tide', label: t('settingsTtsVoiceTide') },
+                ]}
+                onChange={setTtsVoice}
+            />
+          }
+      />
   )
 }
 
 const ImportConfirm = ({
-  historyImport,
-}: {
+                         historyImport,
+                       }: {
   historyImport: ReturnType<typeof useHistoryImport>
 }) => {
   const t = useTranslate()
   return (
-    <Modal
-      title={t('historyImportConfirmTitle')}
-      className={styles.importConfirm}
-      onClose={historyImport.cancel}
-      footer={
-        <>
-          <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
-            {t('cancel')}
-          </Button>
-          <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
-            {t('historyImportConfirm')}
-          </Button>
-        </>
-      }
-    >
-      <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
-    </Modal>
+      <Modal
+          title={t('historyImportConfirmTitle')}
+          className={styles.importConfirm}
+          onClose={historyImport.cancel}
+          footer={
+            <>
+              <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
+                {t('cancel')}
+              </Button>
+              <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
+                {t('historyImportConfirm')}
+              </Button>
+            </>
+          }
+      >
+        <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
+      </Modal>
   )
 }
 
@@ -441,27 +460,27 @@ const ThemeSetting = () => {
   const themePreference = useSettings((state) => state.themePreference)
   const label = t('avatarMenuSettingsDialogThemeItemLabel')
   return (
-    <div className={styles.theme}>
-      {label}
-      <div role="radiogroup" aria-label={label} className={styles.themeOptions}>
-        {themeOptions.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            role="radio"
-            aria-checked={themePreference === option.value}
-            className={clsx(
-              styles.themeOption,
-              themePreference === option.value && styles.themeOptionSelected
-            )}
-            onClick={() => setThemePreference(option.value)}
-          >
-            {option.icon}
-            {t(option.label)}
-          </button>
-        ))}
+      <div className={styles.theme}>
+        {label}
+        <div role="radiogroup" aria-label={label} className={styles.themeOptions}>
+          {themeOptions.map((option) => (
+              <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={themePreference === option.value}
+                  className={clsx(
+                      styles.themeOption,
+                      themePreference === option.value && styles.themeOptionSelected
+                  )}
+                  onClick={() => setThemePreference(option.value)}
+              >
+                {option.icon}
+                {t(option.label)}
+              </button>
+          ))}
+        </div>
       </div>
-    </div>
   )
 }
 
@@ -470,18 +489,18 @@ type Status = (TranslationMessage & { error?: boolean; reason?: TranslationKey }
 const errorStatus = (key: TranslationKey, error: unknown): Status => ({
   key,
   ...(error instanceof BackupError
-    ? { reason: error.key }
-    : { params: { message: error instanceof Error ? error.message : String(error) } }),
+      ? { reason: error.key }
+      : { params: { message: error instanceof Error ? error.message : String(error) } }),
   error: true,
 })
 
 const SettingCell = ({
-  label,
-  description,
-  status,
-  action,
-  className,
-}: {
+                       label,
+                       description,
+                       status,
+                       action,
+                       className,
+                     }: {
   label: string
   description?: string
   status: Status
@@ -490,19 +509,19 @@ const SettingCell = ({
 }) => {
   const t = useTranslate()
   return (
-    <div className={clsx(styles.cell, styles.row, className)}>
-      <div className={styles.text}>
-        <div className={styles.label}>{label}</div>
-        {status || description ? (
-          <div className={clsx(styles.description, status?.error && styles.error)}>
-            {status
-              ? t(status.key, status.reason ? { message: t(status.reason) } : status.params)
-              : description}
-          </div>
-        ) : null}
+      <div className={clsx(styles.cell, styles.row, className)}>
+        <div className={styles.text}>
+          <div className={styles.label}>{label}</div>
+          {status || description ? (
+              <div className={clsx(styles.description, status?.error && styles.error)}>
+                {status
+                    ? t(status.key, status.reason ? { message: t(status.reason) } : status.params)
+                    : description}
+              </div>
+          ) : null}
+        </div>
+        {action}
       </div>
-      {action}
-    </div>
   )
 }
 
@@ -522,7 +541,7 @@ const useHistoryImport = () => {
     setStatus(null)
     try {
       const count = await importHistory(file, (processed, total) =>
-        setProgress({ processed, total })
+          setProgress({ processed, total })
       )
       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
     } catch {
@@ -549,9 +568,9 @@ const useHistoryImport = () => {
 }
 
 const ImportHistory = ({
-  historyImport,
-  disabled,
-}: {
+                         historyImport,
+                         disabled,
+                       }: {
   historyImport: ReturnType<typeof useHistoryImport>
   disabled: boolean
 }) => {
@@ -560,68 +579,68 @@ const ImportHistory = ({
   const { progress } = historyImport
 
   return (
-    <SettingCell
-      className={progress ? styles.importing : undefined}
-      label={t('historyImport')}
-      description={t('historyImportDescription')}
-      status={historyImport.status}
-      action={
-        <>
-          <Button
-            variant="outlined"
-            size="m"
-            className={clsx(styles.cellButton, styles.uploadButton)}
-            aria-busy={historyImport.busy}
-            aria-label={historyImport.busy ? t('historyImport') : undefined}
-            disabled={disabled}
-            onClick={() => inputRef.current?.click()}
-          >
-            {progress ? (
-              <IconLoadingOutline16 />
-            ) : (
-              <>
-                <IconUploadOutline14 />
-                {t('upload')}
-              </>
-            )}
-          </Button>
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) {
-                historyImport.select(file)
-              }
-            }}
-          />
-          {progress?.total !== undefined && (
-            <div className={styles.importProgress}>
-              <div
-                className={styles.importTrack}
-                role="progressbar"
-                aria-label={t('historyImport')}
-                aria-valuemin={0}
-                aria-valuemax={progress.total}
-                aria-valuenow={progress.processed}
+      <SettingCell
+          className={progress ? styles.importing : undefined}
+          label={t('historyImport')}
+          description={t('historyImportDescription')}
+          status={historyImport.status}
+          action={
+            <>
+              <Button
+                  variant="outlined"
+                  size="m"
+                  className={clsx(styles.cellButton, styles.uploadButton)}
+                  aria-busy={historyImport.busy}
+                  aria-label={historyImport.busy ? t('historyImport') : undefined}
+                  disabled={disabled}
+                  onClick={() => inputRef.current?.click()}
               >
-                <span
-                  style={{
-                    width: `${progress.total ? (progress.processed / progress.total) * 100 : 0}%`,
+                {progress ? (
+                    <IconLoadingOutline16 />
+                ) : (
+                    <>
+                      <IconUploadOutline14 />
+                      {t('upload')}
+                    </>
+                )}
+              </Button>
+              <input
+                  ref={inputRef}
+                  type="file"
+                  accept=".zip,application/zip,application/x-zip-compressed"
+                  hidden
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file) {
+                      historyImport.select(file)
+                    }
                   }}
+              />
+              {progress?.total !== undefined && (
+                  <div className={styles.importProgress}>
+                    <div
+                        className={styles.importTrack}
+                        role="progressbar"
+                        aria-label={t('historyImport')}
+                        aria-valuemin={0}
+                        aria-valuemax={progress.total}
+                        aria-valuenow={progress.processed}
+                    >
+                <span
+                    style={{
+                      width: `${progress.total ? (progress.processed / progress.total) * 100 : 0}%`,
+                    }}
                 />
-              </div>
-              <span>
+                    </div>
+                    <span>
                 {progress.processed} / {progress.total}
               </span>
-            </div>
-          )}
-        </>
-      }
-    />
+                  </div>
+              )}
+            </>
+          }
+      />
   )
 }
 
@@ -650,22 +669,22 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
   }
 
   return (
-    <SettingCell
-      label={t('exportAllLabel')}
-      description={t('historyExportDescription')}
-      status={status}
-      action={
-        <Button
-          variant="outlined"
-          size="m"
-          className={styles.cellButton}
-          disabled={disabled || busy || empty}
-          onClick={() => void onExport()}
-        >
-          <IconDownloadOutline16 />
-          {t('exportAllDownload')}
-        </Button>
-      }
-    />
+      <SettingCell
+          label={t('exportAllLabel')}
+          description={t('historyExportDescription')}
+          status={status}
+          action={
+            <Button
+                variant="outlined"
+                size="m"
+                className={styles.cellButton}
+                disabled={disabled || busy || empty}
+                onClick={() => void onExport()}
+            >
+              <IconDownloadOutline16 />
+              {t('exportAllDownload')}
+            </Button>
+          }
+      />
   )
 }

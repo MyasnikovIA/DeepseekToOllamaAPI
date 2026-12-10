@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
-  IconPlayMediaOutline16, // <-- НОВЫЙ ИМПОРТ
+  IconPlayMediaOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
@@ -21,7 +21,7 @@ import {
   setDraftText,
   useDrafts,
 } from '../../services/chat/drafts.js'
-import { stopReadAloud } from '../../services/speech/readAloud.js'
+import { stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js' // <-- ДОБАВЛЕН ИМПОРТ
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
@@ -47,13 +47,18 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const setText = (value: string) => setDraftText(sessionId, value)
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks) !== null)
   const streaming = useChatStore(
-    (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
+      (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
-  const autoRead = useSettings((state) => state.autoRead) // <-- НОВОЕ СОСТОЯНИЕ
+  const autoRead = useSettings((state) => state.autoRead)
+
+  // === НОВЫЙ БЛОК: Отслеживаем статус озвучивания ===
+  const readAloudStatus = useReadAloud((state) => state.status)
+  const isPlayingAudio = readAloudStatus === 'playing' || readAloudStatus === 'loading'
+
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
@@ -85,20 +90,20 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     }
   }
   const retryFile = useCallback(
-    (id: string) => {
-      if (!useChatStore.getState().importingHistory && ensureApiKey()) {
-        retryDraftAttachment(sessionId, id, useSettings.getState().apiKey ?? '')
-      }
-    },
-    [sessionId]
+      (id: string) => {
+        if (!useChatStore.getState().importingHistory && ensureApiKey()) {
+          retryDraftAttachment(sessionId, id, useSettings.getState().apiKey ?? '')
+        }
+      },
+      [sessionId]
   )
   const removeFile = useCallback(
-    (id: string) => {
-      if (!useChatStore.getState().importingHistory) {
-        removeDraftAttachment(sessionId, id)
-      }
-    },
-    [sessionId]
+      (id: string) => {
+        if (!useChatStore.getState().importingHistory) {
+          removeDraftAttachment(sessionId, id)
+        }
+      },
+      [sessionId]
   )
   const dragging = useFileDrop(acceptFiles)
 
@@ -116,13 +121,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   const cancelVoice = voice.cancel
   useEffect(
-    () =>
-      useChatStore.subscribe((state, previous) => {
-        if (state.importingHistory && !previous.importingHistory) {
-          cancelVoice()
-        }
-      }),
-    [cancelVoice]
+      () =>
+          useChatStore.subscribe((state, previous) => {
+            if (state.importingHistory && !previous.importingHistory) {
+              cancelVoice()
+            }
+          }),
+      [cancelVoice]
   )
 
   const recording = voice.status === 'recording'
@@ -130,9 +135,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   const send = () => {
     if (
-      useChatStore.getState().importingHistory ||
-      voice.status !== 'idle' ||
-      !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)
+        useChatStore.getState().importingHistory ||
+        voice.status !== 'idle' ||
+        !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)
     ) {
       return
     }
@@ -148,150 +153,167 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   }
 
   return (
-    <div
-      className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          textareaRef.current?.focus({ preventScroll: true })
-        }
-      }}
-    >
-      <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
-      <div className={styles.textareaWrapper}>
+      <div
+          className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              textareaRef.current?.focus({ preventScroll: true })
+            }
+          }}
+      >
+        <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
+        <div className={styles.textareaWrapper}>
         <textarea
-          ref={textareaRef}
-          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
-          placeholder={t('chatInputPlaceholderChat')}
-          rows={2}
-          autoFocus={!isMobile}
-          disabled={importingHistory}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onMouseDown={(event) => {
-            if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
-              event.preventDefault()
-              event.currentTarget.focus({ preventScroll: true })
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              send()
-            }
-          }}
-          onPaste={(event) => {
-            const files = Array.from(event.clipboardData.files)
-            if (files.length > 0) {
-              event.preventDefault()
-              acceptFiles(files)
-            }
-          }}
-        />
-        {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
-        <div className={styles.mirror} aria-hidden>
-          {`${text}\n`}
-        </div>
-      </div>
-      <div className={styles.functionRow}>
-        {/* 深度思考 / 智能搜索 / 自动朗读 开关 */}
-        <div ref={togglesRef} className={styles.toggles}>
-          <Tooltip content={t('deactivatedThinkTooltip')}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, thinking && styles.selected)}
-              aria-label={t('thinkingSwitch')}
-              aria-pressed={thinking}
-              onClick={() => setThinking(!thinking)}
-            >
-              <IconThinkOutline14 />
-              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
-            </button>
-          </Tooltip>
-          <Tooltip content={t('deactivatedSearchTooltip')}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, search && styles.selected)}
-              aria-label={t('search')}
-              aria-pressed={search}
-              onClick={() => setSearch(!search)}
-            >
-              <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>{t('search')}</span>
-            </button>
-          </Tooltip>
-          {/* НОВЫЙ ПЕРЕКЛЮЧАТЕЛЬ AUTO READ */}
-          <Tooltip content={t('deactivatedAutoReadTooltip')}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, autoRead && styles.selected)}
-              aria-label={t('autoRead')}
-              aria-pressed={autoRead}
-              onClick={() => setAutoRead(!autoRead)}
-            >
-              <IconPlayMediaOutline16 />
-              <span className={styles.toggleLabel}>{t('autoRead')}</span>
-            </button>
-          </Tooltip>
-        </div>
-        <div className={styles.right}>
-          <VoiceButton
-            status={voice.status}
-            disabled={!voice.available}
-            seconds={voice.seconds}
-            onClick={() => {
-              if (
-                voice.status !== 'idle' ||
-                (!useChatStore.getState().importingHistory && ensureApiKey())
-              ) {
-                void voice.toggle()
+            ref={textareaRef}
+            className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
+            placeholder={t('chatInputPlaceholderChat')}
+            rows={2}
+            autoFocus={!isMobile}
+            disabled={importingHistory}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onMouseDown={(event) => {
+              if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
+                event.preventDefault()
+                event.currentTarget.focus({ preventScroll: true })
               }
             }}
-          />
-          <IconButton
-            size="m"
-            tone="primary"
-            icon={<IconPaperclipOutline16 />}
-            tooltip={t('uploadFile')}
-            disabled={importingHistory}
-            onClick={() => ensureApiKey() && fileInputRef.current?.click()}
-          />
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            accept={ACCEPT}
-            onChange={(event) => {
-              acceptFiles(Array.from(event.target.files ?? []))
-              event.target.value = ''
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                send()
+              }
             }}
-          />
-          {streaming && sessionId ? (
-            <button
-              type="button"
-              className={styles.sendButton}
-              aria-label={t('chatInputStopButtonTooltip')}
-              onClick={() => {
-                stopReadAloud()
-                stopReply(sessionId)
-              }}
-            >
-              <IconStopFill16 />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={clsx(styles.sendButton, !canSend && styles.disabled)}
-              aria-label={t('send')}
-              aria-disabled={!canSend}
-              onClick={send}
-            >
-              <IconSendOutline16 />
-            </button>
-          )}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData.files)
+              if (files.length > 0) {
+                event.preventDefault()
+                acceptFiles(files)
+              }
+            }}
+        />
+          {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
+          <div className={styles.mirror} aria-hidden>
+            {`${text}\n`}
+          </div>
         </div>
+        <div className={styles.functionRow}>
+          {/* 深度思考 / 智能搜索 / 自动朗读 开关 */}
+          <div ref={togglesRef} className={styles.toggles}>
+            <Tooltip content={t('deactivatedThinkTooltip')}>
+              <button
+                  type="button"
+                  className={clsx(styles.toggle, thinking && styles.selected)}
+                  aria-label={t('thinkingSwitch')}
+                  aria-pressed={thinking}
+                  onClick={() => setThinking(!thinking)}
+              >
+                <IconThinkOutline14 />
+                <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
+              </button>
+            </Tooltip>
+            <Tooltip content={t('deactivatedSearchTooltip')}>
+              <button
+                  type="button"
+                  className={clsx(styles.toggle, search && styles.selected)}
+                  aria-label={t('search')}
+                  aria-pressed={search}
+                  onClick={() => setSearch(!search)}
+              >
+                <IconGlobeLanguageOutline14 />
+                <span className={styles.toggleLabel}>{t('search')}</span>
+              </button>
+            </Tooltip>
+            <Tooltip content={t('deactivatedAutoReadTooltip')}>
+              <button
+                  type="button"
+                  className={clsx(styles.toggle, autoRead && styles.selected)}
+                  aria-label={t('autoRead')}
+                  aria-pressed={autoRead}
+                  onClick={() => setAutoRead(!autoRead)}
+              >
+                <IconPlayMediaOutline16 />
+                <span className={styles.toggleLabel}>{t('autoRead')}</span>
+              </button>
+            </Tooltip>
+
+            {/* === НОВАЯ КНОПКА: Остановка озвучивания === */}
+            {isPlayingAudio ? (
+                <Tooltip content={t('stopReadAloud') || 'Остановить озвучивание'}>
+                  <button
+                      type="button"
+                      className={clsx(styles.toggle, styles.selected)}
+                      style={{ borderColor: 'var(--dsw-alias-state-error-primary)', color: 'var(--dsw-alias-state-error-primary)' }}
+                      aria-label={t('stopReadAloud') || 'Остановить озвучивание'}
+                      onClick={stopReadAloud}
+                  >
+                    <IconStopFill16 />
+                    <span className={styles.toggleLabel}>{t('stop') || 'Стоп'}</span>
+                  </button>
+                </Tooltip>
+            ) : null}
+            {/* ================================================== */}
+
+          </div>
+          <div className={styles.right}>
+            <VoiceButton
+                status={voice.status}
+                disabled={!voice.available}
+                seconds={voice.seconds}
+                onClick={() => {
+                  if (
+                      voice.status !== 'idle' ||
+                      (!useChatStore.getState().importingHistory && ensureApiKey())
+                  ) {
+                    void voice.toggle()
+                  }
+                }}
+            />
+            <IconButton
+                size="m"
+                tone="primary"
+                icon={<IconPaperclipOutline16 />}
+                tooltip={t('uploadFile')}
+                disabled={importingHistory}
+                onClick={() => ensureApiKey() && fileInputRef.current?.click()}
+            />
+            <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                accept={ACCEPT}
+                onChange={(event) => {
+                  acceptFiles(Array.from(event.target.files ?? []))
+                  event.target.value = ''
+                }}
+            />
+            {streaming && sessionId ? (
+                <button
+                    type="button"
+                    className={styles.sendButton}
+                    aria-label={t('chatInputStopButtonTooltip')}
+                    onClick={() => {
+                      stopReadAloud()
+                      stopReply(sessionId)
+                    }}
+                >
+                  <IconStopFill16 />
+                </button>
+            ) : (
+                <button
+                    type="button"
+                    className={clsx(styles.sendButton, !canSend && styles.disabled)}
+                    aria-label={t('send')}
+                    aria-disabled={!canSend}
+                    onClick={send}
+                >
+                  <IconSendOutline16 />
+                </button>
+            )}
+          </div>
+        </div>
+        {dragging ? <DragMask /> : null}
       </div>
-      {dragging ? <DragMask /> : null}
-    </div>
   )
 }

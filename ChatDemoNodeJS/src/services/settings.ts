@@ -22,6 +22,8 @@ type Settings = {
   search: boolean
   autoRead: boolean
   siderCollapsed: boolean
+  /** 选中的麦克风设备 ID，null 表示系统默认 */
+  audioDeviceId: string | null
   // === LLM defaults, seeded from /api/config/public on first launch ===
   systemPrompt: string
   temperature: number
@@ -40,6 +42,7 @@ const KEYS = {
   search: 'chat-demo:search',
   autoRead: 'chat-demo:auto-read',
   siderCollapsed: 'chat-demo:sider-collapsed',
+  audioDeviceId: 'chat-demo:audio-device-id',
   systemPrompt: 'chat-demo:system-prompt',
   temperature: 'chat-demo:temperature',
 } as const
@@ -77,8 +80,8 @@ export const normalizeApiOrigin = (value: unknown): string | null => {
     return null
   }
   const candidate = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`
+      ? trimmed
+      : `https://${trimmed}`
   try {
     const url = new URL(candidate)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -94,12 +97,12 @@ export const normalizeApiOrigin = (value: unknown): string | null => {
 }
 
 export const isChineseBrowser = (): boolean =>
-  (typeof navigator === 'undefined' ? 'zh' : navigator.language).toLowerCase().startsWith('zh')
+    (typeof navigator === 'undefined' ? 'zh' : navigator.language).toLowerCase().startsWith('zh')
 
 const initialApiOrigin = (): string =>
-  normalizeApiOrigin(read(KEYS.apiOrigin)) ??
-  normalizeApiOrigin(__API_ORIGIN__) ??
-  __API_ORIGIN__
+    normalizeApiOrigin(read(KEYS.apiOrigin)) ??
+    normalizeApiOrigin(__API_ORIGIN__) ??
+    __API_ORIGIN__
 
 const initialTtsOrigin = (): string => {
   const saved = read(KEYS.ttsOrigin)
@@ -135,10 +138,10 @@ const initialLocation = (): UserLocation | null => {
       return null
     }
     return isChineseBrowser()
-      ? location.region === 'CN' && location.province
-        ? location
-        : null
-      : { region: location.region }
+        ? location.region === 'CN' && location.province
+            ? location
+            : null
+        : { region: location.region }
   } catch {
     return null
   }
@@ -174,6 +177,7 @@ export const useSettings = create<Settings>(() => ({
   search: read(KEYS.search) === 'true',
   autoRead: read(KEYS.autoRead) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+  audioDeviceId: read(KEYS.audioDeviceId) || null,
   systemPrompt: initialSystemPrompt(),
   temperature: initialTemperature(),
 }))
@@ -255,6 +259,12 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
   useSettings.setState({ siderCollapsed })
 }
 
+/** Сохранить выбранный микрофон (deviceId из enumerateDevices) */
+export const setAudioDeviceId = (audioDeviceId: string | null) => {
+  write(KEYS.audioDeviceId, audioDeviceId)
+  useSettings.setState({ audioDeviceId })
+}
+
 export const saveSystemPrompt = (systemPrompt: string) => {
   write(KEYS.systemPrompt, systemPrompt)
   useSettings.setState({ systemPrompt })
@@ -262,9 +272,9 @@ export const saveSystemPrompt = (systemPrompt: string) => {
 
 export const saveTemperature = (temperature: number) => {
   const normalized =
-    Number.isFinite(temperature) && temperature >= 0 && temperature <= 2
-      ? temperature
-      : DEFAULT_TEMPERATURE
+      Number.isFinite(temperature) && temperature >= 0 && temperature <= 2
+          ? temperature
+          : DEFAULT_TEMPERATURE
   write(KEYS.temperature, String(normalized))
   useSettings.setState({ temperature: normalized })
 }
@@ -284,20 +294,20 @@ export const fetchPublicConfig = async (): Promise<void> => {
     }
 
     if (
-      read(KEYS.systemPrompt) == null &&
-      typeof data.system_prompt === 'string' &&
-      data.system_prompt.length > 0
+        read(KEYS.systemPrompt) == null &&
+        typeof data.system_prompt === 'string' &&
+        data.system_prompt.length > 0
     ) {
       write(KEYS.systemPrompt, data.system_prompt)
       useSettings.setState({ systemPrompt: data.system_prompt })
     }
 
     if (
-      read(KEYS.temperature) == null &&
-      typeof data.temperature === 'number' &&
-      Number.isFinite(data.temperature) &&
-      data.temperature >= 0 &&
-      data.temperature <= 2
+        read(KEYS.temperature) == null &&
+        typeof data.temperature === 'number' &&
+        Number.isFinite(data.temperature) &&
+        data.temperature >= 0 &&
+        data.temperature <= 2
     ) {
       write(KEYS.temperature, String(data.temperature))
       useSettings.setState({ temperature: data.temperature })

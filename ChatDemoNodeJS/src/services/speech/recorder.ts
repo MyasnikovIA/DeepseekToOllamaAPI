@@ -19,11 +19,30 @@ export type Recording = {
   analyser: AnalyserNode
 }
 
-/** 开始录音；到达时长上限时调用 onLimit，由调用方决定何时 stop */
-export const startRecording = async (onLimit: () => void): Promise<Recording> => {
+/**
+ * 开始录音；到达时长上限时调用 onLimit，由调用方决定何时 stop。
+ * @param onLimit 录音达到时间上限时的回调
+ * @param deviceId 可选的麦克风设备ID（如果为空，则使用系统默认麦克风）
+ */
+export const startRecording = async (
+    onLimit: () => void,
+    deviceId?: string | null
+): Promise<Recording> => {
+  // 动态构建 constraints，支持指定特定麦克风
+  const audioConstraints: MediaTrackConstraints = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+  }
+
+  if (deviceId) {
+    audioConstraints.deviceId = { exact: deviceId }
+  }
+
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    audio: audioConstraints,
   })
+
   let context: AudioContext | undefined
   let source: MediaStreamAudioSourceNode | undefined
   let processor: ScriptProcessorNode | undefined
