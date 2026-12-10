@@ -133,7 +133,11 @@ public final class LlmToolCall {
         String lname = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
         boolean isWin = CommandExecutor.isWindows();
 
-        String path = args.optString("path", args.optString("target", args.optString("directory", "."))).trim();
+        // ProxyAI передает пути в file_path, стандартные инструменты - в path
+        String path = args.optString("path",
+                args.optString("file_path",
+                        args.optString("target",
+                                args.optString("directory", ".")))).trim();
         if (isWin) {
             path = path.replace("\\\\\\\\", "\\").replace("\\\\", "\\");
         }
@@ -160,24 +164,23 @@ public final class LlmToolCall {
             return "grep:" + p + " in " + path;
         }
 
-        if (lname.equals("execute_command") || lname.equals("exec") || lname.equals("run_command") || lname.equals("shell") || lname.equals("cmd")) {
+        if (lname.equals("execute_command") || lname.equals("exec") || lname.equals("run_command") || lname.equals("shell") || lname.equals("cmd") || lname.equals("bash")) {
             String cmd = args.optString("command", args.optString("cmd", "")).trim();
             if (cmd.isEmpty()) return null;
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
         }
 
+        // === ДОБАВЛЕНА ПОДДЕРЖКА ИНСТРУМЕНТА WRITE (создание файлов) ===
+        if (lname.equals("write") || lname.equals("write_file") || lname.equals("create_file")) {
+            String content = args.optString("content", "");
+            if (path.isEmpty()) return null;
+            return "write:" + path + "\n" + content;
+        }
+
         // ============================================================
         //  Python execution (Jupyter-like session)
         // ============================================================
-        // Mapping: execute_python / run_python / python_exec / py_exec /
-        // python_code / python → python:<code>.
-        //
-        // We use "python:\n" (not "python:"), so:
-        //   • the ⏳ preview in the chat shows just "python:" — clean
-        //   • PythonCommand receives input starting with "python:\n<code>",
-        //     strips the prefix, then .trim() → the actual code, intact
-        //   • multi-line scripts from tool-call `code` argument are preserved
         if (lname.equals("execute_python") || lname.equals("run_python")
                 || lname.equals("python_exec") || lname.equals("execute_py")
                 || lname.equals("py_exec") || lname.equals("python_code")
