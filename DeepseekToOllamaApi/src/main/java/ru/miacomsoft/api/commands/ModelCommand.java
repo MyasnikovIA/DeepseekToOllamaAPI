@@ -123,16 +123,14 @@ public class ModelCommand implements Command {
         String activeModel = RuntimeState.getActiveModel();
 
         StringBuilder sb = new StringBuilder();
-        sb.append("**Current active:** `").append(activeEp).append("/")
-                .append(activeModel).append("`");
+        sb.append("### 🤖 Управление моделями\n\n");
+        sb.append("**Текущая активная модель:** `").append(activeEp).append("/").append(activeModel).append("`");
         if (RuntimeState.isModelPinned()) {
-            sb.append(" 🔒 *(pinned — client model name ignored; `model:unpin`/`model:reset` to release)*");
+            sb.append(" 🔒 *(Зафиксирована)*\n");
+        } else {
+            sb.append(" *(Авто-выбор)*\n");
         }
-        sb.append("\n");
-        sb.append("**Endpoint URL:** `").append(RuntimeState.getActiveEndpointUrl()).append("`\n\n");
-
-        sb.append("| Endpoint | Model | Size | Caps | |\n");
-        sb.append("|---|---|---|---|---|\n");
+        sb.append("**URL эндпоинта:** `").append(RuntimeState.getActiveEndpointUrl()).append("`\n\n");
 
         int total = 0;
         List<String> unreachable = new ArrayList<>();
@@ -150,48 +148,44 @@ public class ModelCommand implements Command {
                 continue;
             }
 
+            sb.append("📦 **Эндпоинт:** `").append(ep.name).append("` (").append(ep.url).append(")\n");
+
+            // Сортируем модели по алфавиту для красоты
+            models.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+
             for (OllamaClient.ModelInfo m : models) {
                 total++;
-                String caps = m.isEmbedding ? "emb" : capsOf(m.name);
-
+                String caps = m.isEmbedding ? " [emb]" : "";
                 boolean isActive = ep.name.equals(activeEp) && m.name.equals(activeModel);
-                String marker = isActive ? "**(active)**" : "";
+                String marker = isActive ? " 👈 **АКТИВНА**" : "";
 
-                sb.append("| `").append(ep.name).append("` ")
-                        .append("| `").append(m.name).append("` ")
-                        .append("| ").append(formatSize(m.sizeBytes))
-                        .append(" | ").append(caps)
-                        .append(" | ").append(marker).append(" |\n");
+                sb.append("  • `").append(m.name).append("` ")
+                        .append("(").append(formatSize(m.sizeBytes)).append(")")
+                        .append(caps)
+                        .append(marker).append("\n");
             }
+            sb.append("\n");
         }
 
         if (total == 0 && unreachable.isEmpty()) {
-            sb.append("*(no models found anywhere)*\n");
+            sb.append("*(Модели не найдены)*\n");
         }
 
-        sb.append("\nTotal: **").append(total).append("** model(s) across **")
-                .append(endpoints.size()).append("** endpoint(s).\n");
+        sb.append("📊 Всего: **").append(total).append("** моделей на **")
+                .append(endpoints.size()).append("** эндпоинтах.\n\n");
 
         if (!unreachable.isEmpty()) {
-            sb.append("\n### ⚠️ Unreachable endpoints\n");
+            sb.append("⚠️ **Недоступные эндпоинты:**\n");
             for (String u : unreachable) {
-                sb.append("- ").append(u).append("\n");
+                sb.append("  • ").append(u).append("\n");
             }
+            sb.append("\n");
         }
 
-        sb.append("\nSwitch: `model:use <endpoint> <model>` ")
-                .append("или `model:<model>` (если модель уникальна). ")
-                .append("Любая команда `model:...` фиксирует модель (pinned).\n");
+        sb.append("💡 **Как переключить:**\n");
+        sb.append("- Напишите `model:<имя_модели>` (например, `model:qwen3-coder:30b`)\n");
+        sb.append("- Или `model:use <эндпоинт> <модель>`\n");
         return sb.toString();
-    }
-
-    private static String capsOf(String modelName) {
-        String lower = modelName.toLowerCase(Locale.ROOT);
-        if (lower.contains("llava") || lower.contains("vision")
-                || lower.contains("bakllava") || lower.contains("moondream")) {
-            return "txt, img";
-        }
-        return "txt";
     }
 
     private String buildCurrentText() {
@@ -201,44 +195,39 @@ public class ModelCommand implements Command {
         ApiEndpointInfo info = ApiEndpointRegistry.get(ep);
 
         StringBuilder sb = new StringBuilder();
-        sb.append("**Active endpoint:** `").append(ep).append("`\n");
+        sb.append("**Текущий эндпоинт:** `").append(ep).append("`\n");
         sb.append("- URL: `").append(url).append("`\n");
         if (info != null) {
             sb.append("- source: `").append(info.source.isEmpty() ? "?" : info.source).append("`\n");
             sb.append("- api_key: `").append(info.maskedApiKey()).append("`\n");
         } else {
-            sb.append("- *(synthesized from config.ollama_url; not saved in registry)*\n");
+            sb.append("- *(синтезирован из config.ollama_url)*\n");
         }
-        sb.append("- active model: `").append(model).append("`")
+        sb.append("- активная модель: `").append(model).append("`")
                 .append(RuntimeState.isEmbeddingMode() ? " *(embedding mode)*" : "")
                 .append("\n");
-        sb.append("- pinned: `").append(RuntimeState.isModelPinned()).append("`\n");
+        sb.append("- зафиксирована: `").append(RuntimeState.isModelPinned()).append("`\n");
         return sb.toString();
     }
 
     private String buildEndpointsText() {
         List<ApiEndpointInfo> all = ApiEndpointRegistry.list();
         if (all.isEmpty()) {
-            return "*(no api endpoints saved)*\n\n"
-                    + "Add one: `model:add <name> <url> [api_key=<key>]`.\n"
-                    + "Or declare in config.json → \"api_endpoints\": [...]\n";
+            return "*(Нет сохраненных эндпоинтов)*\n\n"
+                    + "Добавьте: `model:add <имя> <url> [api_key=<key>]`.\n";
         }
 
         String activeEp = RuntimeState.getActiveEndpointName();
 
         StringBuilder sb = new StringBuilder();
-        sb.append("**API endpoints:** ").append(all.size()).append("\n\n");
-        sb.append("| Endpoint | URL | api_key | source | active |\n");
-        sb.append("|---|---|---|---|---|\n");
+        sb.append("### 🌐 API Эндпоинты: ").append(all.size()).append("\n\n");
         for (ApiEndpointInfo ep : all) {
             boolean active = ep.name.equals(activeEp);
-            sb.append("| `").append(ep.name).append("` ")
-                    .append("| `").append(ep.url).append("` ")
-                    .append("| `").append(ep.maskedApiKey()).append("` ")
-                    .append("| ").append(sourceLabel(ep.source))
-                    .append(" | ").append(active ? "✅" : "").append(" |\n");
+            sb.append(active ? "👉 " : "  • ");
+            sb.append("**").append(ep.name).append("**\n");
+            sb.append("     URL: `").append(ep.url).append("`\n");
+            sb.append("     Key: `").append(ep.maskedApiKey()).append("` | Source: `").append(ep.source).append("`\n\n");
         }
-        sb.append("\nManage: `model:add`, `model:remove`, `model:use`.\n");
         return sb.toString();
     }
 
@@ -248,13 +237,13 @@ public class ModelCommand implements Command {
 
     private String runAdd(String args) {
         if (args.isEmpty()) {
-            return "❌ Usage: `model:add <name> <url> [api_key=<key>]`\n"
-                    + "Example: `model:add openai https://api.openai.com api_key=sk-...`\n";
+            return "❌ Использование: `model:add <name> <url> [api_key=<key>]`\n"
+                    + "Пример: `model:add openai https://api.openai.com api_key=sk-...`\n";
         }
 
         List<String> tokens = tokenize(args);
         if (tokens.size() < 2) {
-            return "❌ Need at least `<name> <url>` (optionally `api_key=<key>`).\n";
+            return "❌ Нужно минимум `<name> <url>` (опционально `api_key=<key>`).\n";
         }
 
         String name = tokens.get(0);
@@ -274,21 +263,21 @@ public class ModelCommand implements Command {
         }
 
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return "❌ URL must start with `http://` or `https://` (got `" + url + "`).\n";
+            return "❌ URL должен начинаться с `http://` или `https://` (получено `" + url + "`).\n";
         }
 
         if (ApiEndpointRegistry.get(name) != null) {
-            return "❌ Endpoint with name `" + name + "` already exists.\n"
-                    + "Remove first: `model:remove " + name + "`.\n";
+            return "❌ Эндпоинт с именем `" + name + "` уже существует.\n"
+                    + "Удалите его: `model:remove " + name + "`.\n";
         }
 
         ApiEndpointInfo info = new ApiEndpointInfo(name, url, apiKey, "memory");
         if (!info.isValid()) {
-            return "❌ Invalid endpoint info (name and url required).\n";
+            return "❌ Неверные данные эндпоинта (нужны имя и url).\n";
         }
 
         StringBuilder out = new StringBuilder();
-        out.append("⏳ Testing endpoint `").append(name).append("` (")
+        out.append("⏳ Проверка эндпоинта `").append(name).append("` (")
                 .append(info.url).append(")…\n");
 
         String testResult;
@@ -297,9 +286,9 @@ public class ModelCommand implements Command {
             JSONObject tags = OllamaClient.tags(info);
             var models = tags.optJSONArray("models");
             modelCount = models == null ? 0 : models.length();
-            testResult = "✅ reachable, " + modelCount + " model(s) installed";
+            testResult = "✅ Доступен, найдено " + modelCount + " моделей";
         } catch (Exception e) {
-            testResult = "❌ unreachable: " + e.getMessage();
+            testResult = "❌ Недоступен: " + e.getMessage();
         }
 
         if (MemoryService.enabled()) {
@@ -310,24 +299,24 @@ public class ModelCommand implements Command {
             MemoryService.Result r = MemoryService.remember(
                     name, value.toString(), "api_endpoint", null);
             if (!r.ok) {
-                return out + "❌ Failed to store in memory: " + r.message + "\n";
+                return out + "❌ Ошибка сохранения в память: " + r.message + "\n";
             }
-            out.append("✅ Endpoint `").append(name).append("` added.\n")
+            out.append("✅ Эндпоинт `").append(name).append("` добавлен.\n")
                     .append("- URL: `").append(info.url).append("`\n")
                     .append("- api_key: `").append(info.maskedApiKey()).append("`\n")
-                    .append("- Test: ").append(testResult).append("\n")
-                    .append("📦 Saved to long-term memory — will survive proxy restarts.\n");
+                    .append("- Тест: ").append(testResult).append("\n")
+                    .append("📦 Сохранено в долговременную память (переживет перезапуск).\n");
         } else {
             ApiEndpointRegistry.put(new ApiEndpointInfo(name, info.url, info.apiKey, "runtime"));
-            out.append("✅ Endpoint `").append(name).append("` added *(session only — memory disabled)*.\n")
+            out.append("✅ Эндпоинт `").append(name).append("` добавлен *(только на сессию — память отключена)*.\n")
                     .append("- URL: `").append(info.url).append("`\n")
                     .append("- api_key: `").append(info.maskedApiKey()).append("`\n")
-                    .append("- Test: ").append(testResult).append("\n");
+                    .append("- Тест: ").append(testResult).append("\n");
         }
 
-        out.append("\nSwitch to it: `model:use ").append(name).append(" <model>`\n");
+        out.append("\nПереключиться на него: `model:use ").append(name).append(" <model>`\n");
         if (modelCount == 0) {
-            out.append("⚠️ No models detected — check URL/api_key or install models on that endpoint.\n");
+            out.append("⚠️ Модели не найдены — проверьте URL/api_key или установите модели.\n");
         }
         return out.toString();
     }
@@ -338,12 +327,12 @@ public class ModelCommand implements Command {
 
     private String runRemove(String args) {
         if (args.isEmpty()) {
-            return "❌ Usage: `model:remove <name>`\n";
+            return "❌ Использование: `model:remove <name>`\n";
         }
         String name = tokenize(args).get(0);
         ApiEndpointInfo ep = ApiEndpointRegistry.get(name);
         if (ep == null) {
-            return "❌ Endpoint not found: `" + name + "`\n";
+            return "❌ Эндпоинт не найден: `" + name + "`\n";
         }
 
         boolean isMemory = "memory".equals(ep.source);
@@ -351,14 +340,14 @@ public class ModelCommand implements Command {
         if (isMemory && MemoryService.enabled()) {
             boolean ok = MemoryService.forget(name);
             if (!ok) {
-                return "❌ Failed to forget `" + name + "` from long-term memory.\n";
+                return "❌ Не удалось забыть `" + name + "` из долговременной памяти.\n";
             }
             if (name.equals(RuntimeState.getActiveEndpointName())) {
                 RuntimeState.clearActiveEndpoint();
                 RuntimeState.unpinModel();
             }
-            return "✅ Endpoint `" + name + "` removed from long-term memory.\n"
-                    + "It will not be restored on restart.\n";
+            return "✅ Эндпоинт `" + name + "` удален из долговременной памяти.\n"
+                    + "Он больше не восстановится при перезапуске.\n";
         }
 
         ApiEndpointRegistry.remove(name);
@@ -366,13 +355,12 @@ public class ModelCommand implements Command {
         if (name.equals(RuntimeState.getActiveEndpointName())) {
             RuntimeState.clearActiveEndpoint();
             RuntimeState.unpinModel();
-            return "✅ Endpoint `" + name + "` removed (was active). "
-                    + "Active endpoint reset to default, model unpinned.\n";
+            return "✅ Эндпоинт `" + name + "` удален (был активным). "
+                    + "Активный эндпоинт сброшен на дефолтный, модель разфиксирована.\n";
         }
-        return "✅ Endpoint `" + name + "` removed from in-memory registry"
+        return "✅ Эндпоинт `" + name + "` удален из памяти"
                 + ("config".equals(ep.source)
-                ? " *(it will be re-added from config.json on next restart — "
-                + "edit config.json to remove it permanently)*.\n"
+                ? " *(он вернется из config.json при следующем перезапуске — отредактируйте config.json чтобы удалить навсегда)*.\n"
                 : ".\n");
     }
 
@@ -383,8 +371,8 @@ public class ModelCommand implements Command {
     private String runUse(String args) {
         List<String> tokens = tokenize(args);
         if (tokens.size() < 2) {
-            return "❌ Usage: `model:use <endpoint> <model>`\n"
-                    + "Example: `model:use openai gpt-4o`\n";
+            return "❌ Использование: `model:use <endpoint> <model>`\n"
+                    + "Пример: `model:use openai gpt-4o`\n";
         }
 
         String endpoint = tokens.get(0);
@@ -393,25 +381,25 @@ public class ModelCommand implements Command {
 
         ApiEndpointInfo ep = ApiEndpointRegistry.get(endpoint);
         if (ep == null) {
-            return "❌ Endpoint not found: `" + endpoint + "`\n"
-                    + "Add: `model:add " + endpoint + " <url> [api_key=<key>]`\n"
-                    + "List: `model:endpoints`\n";
+            return "❌ Эндпоинт не найден: `" + endpoint + "`\n"
+                    + "Добавьте: `model:add " + endpoint + " <url> [api_key=<key>]`\n"
+                    + "Список: `model:endpoints`\n";
         }
 
         List<OllamaClient.ModelInfo> installed;
         try {
             installed = OllamaClient.getModelsInfo(ep);
         } catch (Exception e) {
-            return "❌ Cannot reach endpoint `" + endpoint + "` (" + ep.url + "): "
+            return "❌ Нет связи с эндпоинтом `" + endpoint + "` (" + ep.url + "): "
                     + e.getMessage() + "\n";
         }
 
         boolean found = installed.stream().anyMatch(m -> m.name.equals(model));
         if (!found) {
             StringBuilder sb = new StringBuilder();
-            sb.append("❌ Model `").append(model)
-                    .append("` not found on endpoint `").append(endpoint).append("`.\n\n");
-            sb.append("Available models on `").append(endpoint).append("`:\n");
+            sb.append("❌ Модель `").append(model)
+                    .append("` не найдена на эндпоинте `").append(endpoint).append("`.\n\n");
+            sb.append("Доступные модели:\n");
             for (OllamaClient.ModelInfo m : installed) {
                 sb.append("- `").append(m.name).append("` ")
                         .append("(").append(formatSize(m.sizeBytes)).append(")\n");
@@ -425,8 +413,8 @@ public class ModelCommand implements Command {
         RuntimeState.setActiveModelPinned(model, endpoint, forceEmb);
 
         return "✅ Успешно переключено на: `" + endpoint + "/" + model + "` 🔒 (Pinned)\n\n"
-                + "- URL: `" + ep.url + "`\n"
-                + "- api_key: `" + ep.maskedApiKey() + "`\n"
+                + "• URL: `" + ep.url + "`\n"
+                + "• api_key: `" + ep.maskedApiKey() + "`\n"
                 + "\n*Имя модели, отправляемое клиентом, теперь будет игнорироваться. "
                 + "Чтобы вернуть автоматический выбор, введите `model:unpin`.*\n";
     }
@@ -438,8 +426,8 @@ public class ModelCommand implements Command {
     private String runSelectModel(String raw) {
         String arg = stripSizeSuffix(raw);
         if (arg.isEmpty()) {
-            return "❌ Usage: `model:<model>` or `model:<endpoint>/<model>`.\n"
-                    + "List: `model:list`.\n";
+            return "❌ Использование: `model:<model>` или `model:<endpoint>/<model>`.\n"
+                    + "Список: `model:list`.\n";
         }
 
         int slash = arg.indexOf('/');
@@ -480,8 +468,8 @@ public class ModelCommand implements Command {
 
         if (matches.isEmpty()) {
             StringBuilder sb = new StringBuilder();
-            sb.append("❌ Model `").append(arg).append("` not found on any endpoint.\n\n");
-            sb.append("Run `model:list` to see available models.\n");
+            sb.append("❌ Модель `").append(arg).append("` не найдена ни на одном эндпоинте.\n\n");
+            sb.append("Введите `model:list` чтобы увидеть доступные модели.\n");
             return sb.toString();
         }
 
@@ -501,13 +489,13 @@ public class ModelCommand implements Command {
         }
 
         StringBuilder sb = new StringBuilder();
-        sb.append("⚠️ Model `").append(arg)
-                .append("` is available on multiple endpoints.\n")
-                .append("Please specify: `model:use <endpoint> ").append(arg).append("`\n\n")
-                .append("Found on:\n");
+        sb.append("⚠️ Модель `").append(arg)
+                .append("` доступна на нескольких эндпоинтах.\n")
+                .append("Уточните: `model:use <endpoint> ").append(arg).append("`\n\n")
+                .append("Найдена на:\n");
         for (String m : matches) {
             String[] parts = m.split("\t", 2);
-            sb.append("- endpoint `").append(parts[0]).append("`\n");
+            sb.append("- эндпоинт `").append(parts[0]).append("`\n");
         }
         return sb.toString();
     }
