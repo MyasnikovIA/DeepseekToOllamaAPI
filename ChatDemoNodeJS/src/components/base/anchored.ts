@@ -50,7 +50,7 @@ export type AnchoredOptions = {
 }
 
 const clampLeft = (left: number, width: number) =>
-  Math.max(VIEWPORT_PADDING, Math.min(left, window.innerWidth - width - VIEWPORT_PADDING))
+    Math.max(VIEWPORT_PADDING, Math.min(left, window.innerWidth - width - VIEWPORT_PADDING))
 
 const alignLeft = (anchor: DOMRect, width: number, align: Align, alignOffset: number) => {
   if (align === 'center') {
@@ -83,17 +83,17 @@ const resolveSide = (spaceAbove: number, spaceBelow: number, preferred: Side, ne
  * 因此需要在挂载后测量自身尺寸：未测量到之前位置为 null。
  */
 export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement>(
-  open: boolean,
-  {
-    side = 'bottom',
-    align = 'start',
-    alignOffset = 0,
-    offset = 4,
-    maxHeight,
-    minSpace = 160,
-    measureFirstChild = false,
-    measureKey,
-  }: AnchoredOptions = {}
+    open: boolean,
+    {
+      side = 'bottom',
+      align = 'start',
+      alignOffset = 0,
+      offset = 4,
+      maxHeight,
+      minSpace = 160,
+      measureFirstChild = false,
+      measureKey,
+    }: AnchoredOptions = {}
 ) => {
   const anchorRef = useRef<T | null>(null) as MutableRefObject<T | null>
   const floatingRef = useRef<F | null>(null) as MutableRefObject<F | null>
@@ -102,23 +102,23 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
   /** 位置没有实际变化时不更新状态，避免重新测量引起多余渲染 */
   const applyPosition = useCallback((next: AnchoredPosition) => {
     setPosition((previous) =>
-      previous &&
-      previous.top === next.top &&
-      previous.left === next.left &&
-      previous.right === next.right &&
-      previous.maxHeight === next.maxHeight
-        ? previous
-        : next
+        previous &&
+        previous.top === next.top &&
+        previous.left === next.left &&
+        previous.right === next.right &&
+        previous.maxHeight === next.maxHeight
+            ? previous
+            : next
     )
   }, [])
 
   /** 触发元素自身不产生盒子时（如 display: contents），用它第一个子元素测量 */
   const getAnchor = useCallback(
-    () =>
-      measureFirstChild
-        ? (anchorRef.current?.firstElementChild as HTMLElement | null)
-        : anchorRef.current,
-    [anchorRef, measureFirstChild]
+      () =>
+          measureFirstChild
+              ? (anchorRef.current?.firstElementChild as HTMLElement | null)
+              : anchorRef.current,
+      [anchorRef, measureFirstChild]
   )
 
   // 测量只在浮层打开且已挂载后进行，ref 对象稳定，回调不随渲染重建
@@ -129,6 +129,15 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const rect = anchor.getBoundingClientRect()
+
+    // === ИСПРАВЛЕНИЕ: Игнорируем невидимые якоря (display: none) ===
+    // Если элемент потерял размеры (например, скрылся при потере ховера),
+    // не двигаем меню, оставляем на последнем месте.
+    if (rect.width === 0 && rect.height === 0) {
+      return
+    }
+    // ===============================================================
+
     const spaceAbove = rect.top - offset - VIEWPORT_PADDING
     const spaceBelow = window.innerHeight - rect.bottom - offset - VIEWPORT_PADDING
 
@@ -148,9 +157,9 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     const height = Math.max(40, Math.min(maxHeight, available, floating.scrollHeight + 2))
     applyPosition({
       top:
-        resolved === 'top'
-          ? Math.max(VIEWPORT_PADDING, rect.top - offset - height)
-          : rect.bottom + offset,
+          resolved === 'top'
+              ? Math.max(VIEWPORT_PADDING, rect.top - offset - height)
+              : rect.bottom + offset,
       right: Math.max(VIEWPORT_PADDING, window.innerWidth - rect.right),
       maxHeight: height,
     })
@@ -201,10 +210,10 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
 
 /** 点击浮层与触发元素之外、或按 Esc 时关闭 */
 export const useDismiss = (
-  open: boolean,
-  refs: RefObject<HTMLElement | null>[],
-  onDismiss: () => void,
-  { captureEscape = false }: { captureEscape?: boolean } = {}
+    open: boolean,
+    refs: RefObject<HTMLElement | null>[],
+    onDismiss: () => void,
+    { captureEscape = false }: { captureEscape?: boolean } = {}
 ) => {
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
