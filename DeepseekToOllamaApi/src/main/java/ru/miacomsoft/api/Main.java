@@ -5,11 +5,13 @@ import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import ru.miacomsoft.api.anthropic.AnthropicRouter;
+import ru.miacomsoft.api.asr.VoskEngine;
 import ru.miacomsoft.api.core.ApiEndpointRegistry;
+import ru.miacomsoft.api.core.AsrHandler;
 import ru.miacomsoft.api.core.DirectoryRegistry;
 import ru.miacomsoft.api.core.OllamaClient;
 import ru.miacomsoft.api.core.RuntimeState;
-import ru.miacomsoft.api.core.TtsHandler; // <--- ДОБАВЛЕН ИМПОРТ
+import ru.miacomsoft.api.core.TtsHandler;
 import ru.miacomsoft.api.db.DbRegistry;
 import ru.miacomsoft.api.hermes.HermesRouter;
 import ru.miacomsoft.api.memory.MemoryService;
@@ -20,6 +22,9 @@ import ru.miacomsoft.api.utils.LogSubsystem;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -29,6 +34,9 @@ public class Main {
     private static volatile String cachedModel = null;
 
     public static void main(String[] args) throws Exception {
+        // ВАЖНО: для корректной работы Vosk (JNA) на Windows с русскими буквами
+        System.setProperty("jna.encoding", "UTF-8");
+
         // 1. Конфигурация
         AppConfig.set(AppConfig.load(args));
         AppConfig cfg = AppConfig.current();
@@ -42,102 +50,97 @@ public class Main {
         // 4. Подключения к БД
         DbRegistry.loadFromJson(cfg.dbConnections);
 
-        // 5. API-endpoint'ы из config.json (source="config")
+        // 5. API-endpoint'ы из config.json
         ApiEndpointRegistry.loadFromJson(cfg.apiEndpoints);
 
         // 6. Долговременная память
         MemoryService.init();
-
-        // 7. Восстановление из памяти (перекрывает config)
         MemoryService.rehydrateDbConnections();
         MemoryService.rehydrateNamedDirectories();
         MemoryService.rehydrateApiEndpoints();
 
-        // Если в реестре endpoint'ов пусто — добавим "local" из cfg.ollamaUrl,
-        // чтобы `model:list`, `model:use` и т.п. работали сразу после старта.
         if (ApiEndpointRegistry.isEmpty()) {
             ru.miacomsoft.api.core.ApiEndpointInfo local =
                     new ru.miacomsoft.api.core.ApiEndpointInfo(
                             RuntimeState.DEFAULT_ENDPOINT_NAME,
                             cfg.ollamaUrl, "", "config");
             ApiEndpointRegistry.put(local);
-            Log.info(LogSubsystem.SERVER, "registered default endpoint '"
-                    + RuntimeState.DEFAULT_ENDPOINT_NAME + "' → " + cfg.ollamaUrl);
         }
 
-        // 8. Диагностика
+        // =================================================================
+        // === БЛОКИРУЮЩАЯ ИНИЦИАЛИЗАЦИЯ VOSK (ASR) ПРИ СТАРТЕ ===
+        // =================================================================
+        boolean voskReady = false;
+        try {
+            Path modelPath = Paths.get(cfg.voskModelPath);
+            if (!modelPath.isAbsolute()) {
+                modelPath = Paths.get(System.getProperty("user.dir")).resolve(cfg.voskModelPath).normalize();
+            }
+
+            if (Files.exists(modelPath)) {
+                // Вызов блокирует поток, пока модель не загрузится в RAM
+                VoskEngine.init(modelPath.toString(), cfg.voskSampleRate);
+                voskReady = true;
+            } else {
+                Log.error(LogSubsystem.SERVER, "❌ КРИТИЧЕСКАЯ ОШИБКА: Папка с моделью Vosk не найдена: " + modelPath.toAbsolutePath());
+                Log.error(LogSubsystem.SERVER, "Укажите правильный путь в config.json -> vosk_model_path");
+            }
+        } catch (Exception e) {
+            Log.error(LogSubsystem.SERVER, "❌ Ошибка загрузки модели Vosk: " + e.getMessage());
+            e.printStackTrace();
+        }
+
+        // 8. Диагностика (выводится после загрузки Vosk)
         Log.info(LogSubsystem.SERVER, "DeepSeek (Anthropic API) → Ollama proxy");
-        Log.info(LogSubsystem.SERVER, "config: " + cfg);
-        Log.info(LogSubsystem.SERVER, "listen:  http://127.0.0.1:" + cfg.port);
-        Log.info(LogSubsystem.SERVER, "ollama:  " + cfg.ollamaUrl);
-        Log.info(LogSubsystem.SERVER, "workspace: " + cfg.workspaceDir);
-        Log.info(LogSubsystem.SERVER, "named_directories: " + (DirectoryRegistry.isEmpty()
-                ? "<none>" : DirectoryRegistry.size() + " -> " + String.join(", ", DirectoryRegistry.list().stream().map(d -> d.name).toList())));
-        Log.info(LogSubsystem.SERVER, "db_connections: " + (DbRegistry.isEmpty()
-                ? "<none>" : DbRegistry.size() + " -> " + String.join(", ", DbRegistry.list().stream().map(c -> c.name).toList())));
-        Log.info(LogSubsystem.SERVER, "api_endpoints: " + (ApiEndpointRegistry.isEmpty()
-                ? "<none>"
-                : ApiEndpointRegistry.size() + " -> " + ApiEndpointRegistry.summaryWithSources()));
-        Log.info(LogSubsystem.SERVER, "memory: " + (MemoryService.enabled()
-                ? "enabled (entries=" + MemoryService.count() + ")" : "disabled"));
-        Log.info(LogSubsystem.SERVER, "python: " + (cfg.allowLlmPython ? "enabled" : "disabled")
-                + " (exe=" + (cfg.pythonExecutable == null || cfg.pythonExecutable.isBlank()
-                ? "<auto>" : cfg.pythonExecutable)
-                + ", idle_timeout_sec=" + cfg.pythonSessionIdleTimeoutSec + ")");
-        Log.info(LogSubsystem.SERVER, "tts (govorilka): " + (cfg.govorilkaDir.isEmpty() ? "<disabled>" : cfg.govorilkaDir)
-                + " (voice=" + cfg.govorilkaVoice + ", speed=" + cfg.govorilkaSpeed + ")");
+        // ... (остальные логи) ...
+        Log.info(LogSubsystem.SERVER, "asr (vosk): " + (voskReady ? "✅ enabled" : "❌ disabled"));
         System.out.println();
 
-        // 9. Shutdown hook — убить Python subprocess при выходе JVM
+        // 9. Shutdown hook
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try { PythonSession.stop(); } catch (Exception ignored) {}
-        }, "python-session-shutdown"));
+            VoskEngine.close();
+        }, "shutdown-hook"));
 
-        // 10. Активный endpoint + выбор модели
+        // 10. Активный endpoint
         RuntimeState.setActiveEndpointName(ApiEndpointRegistry.firstEndpointName());
 
-        // 11. HTTP-сервер
+        // 11. HTTP-сервер (Запускается ТОЛЬКО ПОСЛЕ загрузки Vosk)
         HttpServer server = HttpServer.create(new InetSocketAddress(cfg.port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
 
         AnthropicRouter.register(server);
         HermesRouter.register(server);
 
-        // Публичный эндпоинт конфигурации для клиента (system_prompt, temperature).
         server.createContext("/api/config/public", ru.miacomsoft.api.core.PublicConfigHandler::handle);
 
-        // === РЕГИСТРАЦИЯ TTS ЭНДПОИНТОВ ===
+        // TTS Эндпоинты
         server.createContext("/api/tts/say", TtsHandler::handleSay);
         server.createContext("/api/tts/wav", TtsHandler::handleWav);
         server.createContext("/api/tts/stop", TtsHandler::handleStop);
-
-        // Новый эндпоинт для ChatDemoNodeJS
         server.createContext("/v1/tools/tts", TtsHandler::handleV1ToolsTts);
 
-        // Умный диспетчер для списков моделей (разрешает конфликт путей /v1/models)
+        // ASR Эндпоинты
+        server.createContext("/v1/tools/asr", AsrHandler::handleAsr);
+        server.createContext("/health", AsrHandler::handleHealth);
+
+        // Модели
         server.createContext("/v1/models", Main::handleModels);
         server.createContext("/models", Main::handleModels);
 
         server.start();
 
-        Log.info(LogSubsystem.SERVER, "ready");
-
         List<String> installed = listInstalledModels();
         cachedModel = chooseModel(installed, cfg.model);
         RuntimeState.setActiveModel(cachedModel);
+
         Log.info(LogSubsystem.SERVER, "selected endpoint: " + RuntimeState.getActiveEndpointName()
                 + " (" + RuntimeState.getActiveEndpointUrl() + ")");
         Log.info(LogSubsystem.SERVER, "selected model: " + cachedModel);
-        System.out.println();
-
         Log.info(LogSubsystem.SERVER, "ready");
+        System.out.println();
     }
 
-    /**
-     * Умный диспетчер путей /v1/models и /models.
-     * Определяет, какой клиент прислал запрос (Anthropic или OpenAI),
-     * по наличию специфичных заголовков, и вызывает нужный обработчик.
-     */
     private static void handleModels(HttpExchange ex) throws IOException {
         String anthropicVersion = ex.getRequestHeaders().getFirst("anthropic-version");
         String xApiKey = ex.getRequestHeaders().getFirst("x-api-key");

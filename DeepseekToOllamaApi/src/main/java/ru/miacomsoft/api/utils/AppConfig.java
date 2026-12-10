@@ -53,6 +53,11 @@ public final class AppConfig {
     public static final int     DEFAULT_GOVORILKA_SPEED    = 90;
     public static final int     DEFAULT_GOVORILKA_TIMEOUT_SEC = 60;
 
+    // ===== ASR (Vosk - Speech-to-Text) =====
+    public static final String  DEFAULT_VOSK_MODEL_PATH    = "vosk-model";
+    public static final int     DEFAULT_VOSK_SAMPLE_RATE   = 16000;
+    public static final long    DEFAULT_VOSK_MAX_BODY_BYTES = 268_435_456L; // 256 MB
+
     public static final String  DEFAULT_WORKSPACE_DIR      = "workspace";
 
     public static final String  DEFAULT_SYSTEM_PROMPT =
@@ -110,6 +115,11 @@ public final class AppConfig {
     public final int          govorilkaSpeed;
     public final int          govorilkaTimeoutSec;
 
+    // === ASR (Vosk) ===
+    public final String       voskModelPath;
+    public final int          voskSampleRate;
+    public final long         voskMaxBodyBytes;
+
     public final String       systemPrompt;
     public final double       temperature;
 
@@ -126,6 +136,7 @@ public final class AppConfig {
                       double memoryMinScore, boolean allowLlmMemory, boolean allowLlmMemoryWrite,
                       boolean allowLlmPython, String pythonExecutable, int pythonSessionIdleTimeoutSec,
                       String govorilkaDir, String govorilkaVoice, int govorilkaSpeed, int govorilkaTimeoutSec,
+                      String voskModelPath, int voskSampleRate, long voskMaxBodyBytes,
                       String workspaceDir, JSONArray namedDirectories,
                       String systemPrompt, double temperature) {
         this.port = port;
@@ -158,6 +169,9 @@ public final class AppConfig {
         this.govorilkaVoice = govorilkaVoice;
         this.govorilkaSpeed = govorilkaSpeed;
         this.govorilkaTimeoutSec = govorilkaTimeoutSec;
+        this.voskModelPath = voskModelPath;
+        this.voskSampleRate = voskSampleRate;
+        this.voskMaxBodyBytes = voskMaxBodyBytes;
         this.workspaceDir = workspaceDir;
         this.namedDirectories = namedDirectories;
         this.systemPrompt = systemPrompt;
@@ -182,6 +196,7 @@ public final class AppConfig {
                 DEFAULT_ALLOW_LLM_MEMORY, DEFAULT_ALLOW_LLM_MEMORY_WRITE,
                 DEFAULT_ALLOW_LLM_PYTHON, DEFAULT_PYTHON_EXECUTABLE, DEFAULT_PYTHON_SESSION_IDLE_TIMEOUT_SEC,
                 DEFAULT_GOVORILKA_DIR, DEFAULT_GOVORILKA_VOICE, DEFAULT_GOVORILKA_SPEED, DEFAULT_GOVORILKA_TIMEOUT_SEC,
+                DEFAULT_VOSK_MODEL_PATH, DEFAULT_VOSK_SAMPLE_RATE, DEFAULT_VOSK_MAX_BODY_BYTES,
                 DEFAULT_WORKSPACE_DIR, new JSONArray(),
                 DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE);
     }
@@ -439,6 +454,22 @@ public final class AppConfig {
                 + "  \"govorilka_timeout_sec\": " + DEFAULT_GOVORILKA_TIMEOUT_SEC + ",\n"
                 + "\n"
                 + "  // ============================================================\n"
+                + "  //  Распознавание речи (ASR: Vosk)\n"
+                + "  // ============================================================\n"
+                + "  //\n"
+                + "  // Путь к каталогу с моделью Vosk.\n"
+                + "  // Можно указать абсолютный путь или относительный (относительно рабочей директории).\n"
+                + "  // Пример: \"C:\\\\JavaProject\\\\VoskApiService_git\\\\vosk-model\\\\vosk-model-small-ru-0.22\"\n"
+                + "  \"vosk_model_path\": \"" + DEFAULT_VOSK_MODEL_PATH + "\",\n"
+                + "\n"
+                + "  // Частота дискретизации аудио (Гц). Должна соответствовать модели Vosk.\n"
+                + "  \"vosk_sample_rate\": " + DEFAULT_VOSK_SAMPLE_RATE + ",\n"
+                + "\n"
+                + "  // Максимальный размер тела запроса для ASR (в байтах).\n"
+                + "  // 256 МБ по умолчанию.\n"
+                + "  \"vosk_max_body_bytes\": " + DEFAULT_VOSK_MAX_BODY_BYTES + ",\n"
+                + "\n"
+                + "  // ============================================================\n"
                 + "  //  Базы данных\n"
                 + "  // ============================================================\n"
                 + "  //\n"
@@ -633,6 +664,13 @@ public final class AppConfig {
             int govorilkaSpeed = o.optInt("govorilka_speed", DEFAULT_GOVORILKA_SPEED);
             int govorilkaTimeoutSec = o.optInt("govorilka_timeout_sec", DEFAULT_GOVORILKA_TIMEOUT_SEC);
 
+            String voskModelPath = o.optString("vosk_model_path", DEFAULT_VOSK_MODEL_PATH).trim();
+            if (voskModelPath.isEmpty()) voskModelPath = DEFAULT_VOSK_MODEL_PATH;
+            int voskSampleRate = o.optInt("vosk_sample_rate", DEFAULT_VOSK_SAMPLE_RATE);
+            if (voskSampleRate <= 0) voskSampleRate = DEFAULT_VOSK_SAMPLE_RATE;
+            long voskMaxBodyBytes = o.optLong("vosk_max_body_bytes", DEFAULT_VOSK_MAX_BODY_BYTES);
+            if (voskMaxBodyBytes <= 0) voskMaxBodyBytes = DEFAULT_VOSK_MAX_BODY_BYTES;
+
             String workspaceDir = o.optString("workspace_dir", DEFAULT_WORKSPACE_DIR).trim();
             if (workspaceDir.isEmpty()) workspaceDir = DEFAULT_WORKSPACE_DIR;
 
@@ -663,6 +701,7 @@ public final class AppConfig {
                     allowLlmMemory, allowLlmMemoryWrite,
                     allowLlmPython, pythonExecutable, pythonSessionIdleTimeoutSec,
                     govorilkaDir, govorilkaVoice, govorilkaSpeed, govorilkaTimeoutSec,
+                    voskModelPath, voskSampleRate, voskMaxBodyBytes,
                     workspaceDir, namedDirectories,
                     systemPrompt, temperature);
         } catch (IOException | RuntimeException e) {
@@ -721,6 +760,7 @@ public final class AppConfig {
                 + ", allowLlmPython=" + allowLlmPython
                 + ", pythonExecutable='" + (pythonExecutable.isEmpty() ? "<auto>" : pythonExecutable) + "'"
                 + ", govorilkaDir='" + govorilkaDir + "', govorilkaVoice='" + govorilkaVoice + "', govorilkaSpeed=" + govorilkaSpeed + "'"
+                + ", voskModelPath='" + voskModelPath + "', voskSampleRate=" + voskSampleRate
                 + ", workspaceDir='" + workspaceDir + "', namedDirectories=" + namedDirectories.length()
                 + ", apiEndpoints=" + apiEndpoints.length()
                 + ", temperature=" + temperature
