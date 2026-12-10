@@ -103,17 +103,12 @@ public final class LlmToolCall {
                             || lname.contains("shell") || lname.contains("cmd")) {
                         args.put("command", arrStr);
                     } else if (lname.contains("python") || lname.contains("py")) {
-                        // execute_python / run_python: ["<code>"] — single string arg
                         if (arr.length() > 0) args.put("code", arr.optString(0));
                     } else if (lname.contains("sql") || lname.contains("query")
                             || lname.contains("db")) {
                         if (arr.length() > 0) args.put("connection", arr.optString(0));
                         if (arr.length() > 1) args.put("sql", arr.optString(1));
                     } else if (lname.contains("memory")) {
-                        // recall_memory / remember_memory с массивом args:
-                        //   ["key", "prod-db"]              → mode=key, query=prod-db
-                        //   ["search", "prod"]              → mode=search, query=prod
-                        //   ["prod-db", "jdbc:..."]         → remember_memory: key/value
                         if (lname.contains("remember")) {
                             if (arr.length() > 0) args.put("key", arr.optString(0));
                             if (arr.length() > 1) args.put("value", arr.optString(1));
@@ -135,12 +130,10 @@ public final class LlmToolCall {
                     if (obj.has("connection")) args.put("connection", obj.optString("connection"));
                     if (obj.has("sql")) args.put("sql", obj.optString("sql"));
                     if (obj.has("db")) args.put("db", obj.optString("db"));
-                    // memory-specific top-level fields
                     if (obj.has("mode")) args.put("mode", obj.optString("mode"));
                     if (obj.has("key")) args.put("key", obj.optString("key"));
                     if (obj.has("value")) args.put("value", obj.optString("value"));
                     if (obj.has("category")) args.put("category", obj.optString("category"));
-                    // python-specific top-level fields
                     if (obj.has("code")) args.put("code", obj.optString("code"));
                 }
 
@@ -153,15 +146,16 @@ public final class LlmToolCall {
         String lname = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
         boolean isWin = CommandExecutor.isWindows();
 
+        // ProxyAI передает пути в file_path, стандартные инструменты - в path
         String path = args.optString("path",
-                args.optString("target",
-                        args.optString("directory", "."))).trim();
+                args.optString("file_path",
+                        args.optString("target",
+                                args.optString("directory", ".")))).trim();
         if (isWin) {
             path = path.replace("\\\\\\\\", "\\").replace("\\\\", "\\");
         }
 
-        if (lname.equals("list_directory") || lname.equals("list_dir")
-                || lname.equals("ls") || lname.equals("dir")) {
+        if (lname.equals("list_directory") || lname.equals("list_dir") || lname.equals("ls") || lname.equals("dir")) {
             if (path.isEmpty()) path = ".";
             return "exec:" + (isWin ? "dir " : "ls -la ") + path;
         }
@@ -171,36 +165,35 @@ public final class LlmToolCall {
             return "exec:" + (isWin ? "dir " : "ls ") + path;
         }
 
-        if (lname.equals("read_file") || lname.equals("read")
-                || lname.equals("cat") || lname.equals("view_file")) {
+        if (lname.equals("read_file") || lname.equals("read") || lname.equals("cat") || lname.equals("view_file")) {
             if (path.isEmpty()) return null;
             return "show:" + path;
         }
 
-        if (lname.equals("search_files") || lname.equals("grep")
-                || lname.equals("find_in_files") || lname.equals("search")) {
-            String p = args.optString("pattern",
-                    args.optString("query",
-                            args.optString("text", ""))).trim();
+        if (lname.equals("search_files") || lname.equals("grep") || lname.equals("find_in_files") || lname.equals("search")) {
+            String p = args.optString("pattern", args.optString("query", args.optString("text", ""))).trim();
             if (p.isEmpty()) return null;
             if (path.isEmpty()) path = ".";
             return "grep:" + p + " in " + path;
         }
 
-        if (lname.equals("execute_command") || lname.equals("exec")
-                || lname.equals("run_command") || lname.equals("shell")
-                || lname.equals("cmd")) {
+        if (lname.equals("execute_command") || lname.equals("exec") || lname.equals("run_command") || lname.equals("shell") || lname.equals("cmd") || lname.equals("bash")) {
             String cmd = args.optString("command", args.optString("cmd", "")).trim();
             if (cmd.isEmpty()) return null;
             if (isWin) cmd = cmd.replace("\\\\\\\\", "\\");
             return "exec:" + cmd;
         }
 
+        // === ДОБАВЛЕНА ПОДДЕРЖКА ИНСТРУМЕНТА WRITE (создание файлов) ===
+        if (lname.equals("write") || lname.equals("write_file") || lname.equals("create_file")) {
+            String content = args.optString("content", "");
+            if (path.isEmpty()) return null;
+            return "write:" + path + "\n" + content;
+        }
+
         // ============================================================
         //  Python execution (Jupyter-like session)
         // ============================================================
-        // See hermes/LlmToolCall#toDirective for the rationale behind
-        // "python:\n<code>" (clean ⏳ preview + preserved multiline code).
         if (lname.equals("execute_python") || lname.equals("run_python")
                 || lname.equals("python_exec") || lname.equals("execute_py")
                 || lname.equals("py_exec") || lname.equals("python_code")
@@ -234,7 +227,6 @@ public final class LlmToolCall {
             return "sql:" + conn + " " + sql;
         }
 
-        // recall_memory: { mode: "key"|"search", query: "..." } → recall:key:... / recall:search:...
         if (lname.equals("recall_memory") || lname.equals("memory_recall")
                 || lname.equals("recall")) {
             String mode = args.optString("mode", "search").toLowerCase(Locale.ROOT).trim();
@@ -246,7 +238,6 @@ public final class LlmToolCall {
             return "recall:search:" + query;
         }
 
-        // remember_memory: { key, value, category? } → remember:<key> [<category>] = <value>
         if (lname.equals("remember_memory") || lname.equals("memory_remember")
                 || lname.equals("remember")) {
             String key = args.optString("key", args.optString("k", "")).trim();

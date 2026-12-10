@@ -245,3 +245,4 @@ public final class LlmToolCall {
         return null;
     }
 }
+
